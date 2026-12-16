@@ -222,6 +222,7 @@ func ResolveImage(job *Job, overrideImage string) (string, error) {
 	if job.Container != nil && strings.TrimSpace(job.Container.Image) != "" {
 		return strings.TrimSpace(job.Container.Image), nil
 	}
+	hasSelfHosted := false
 	for _, label := range job.RunsOn.Labels {
 		norm := strings.ToLower(strings.TrimSpace(label))
 		switch norm {
@@ -231,11 +232,16 @@ func ResolveImage(job *Job, overrideImage string) (string, error) {
 			return "ubuntu:22.04", nil
 		case "ubuntu-20.04":
 			return "ubuntu:20.04", nil
+		case "self-hosted":
+			hasSelfHosted = true
 		default:
 			if strings.HasPrefix(norm, "macos-") || strings.HasPrefix(norm, "windows-") {
 				return "", fmt.Errorf("runner %q is not supported by local Linux Docker containers (use an ubuntu-* runner or pass --image)", label)
 			}
 		}
+	}
+	if hasSelfHosted {
+		return "ubuntu:24.04", nil
 	}
 	if len(job.RunsOn.Labels) == 0 {
 		return "", fmt.Errorf("job %q specifies neither `container:` nor `runs-on:` (pass --image to specify one)", job.ID)

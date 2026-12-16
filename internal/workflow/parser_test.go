@@ -204,6 +204,21 @@ func TestResolveImageRejectsMacOS(t *testing.T) {
 	if _, err := ResolveImage(job, ""); err == nil {
 		t.Fatal("expected error for macos-latest without --image")
 	}
+
+	selfHosted := &Job{ID: "self", RunsOn: RunsOnValue{Labels: []string{"self-hosted"}}}
+	if img, err := ResolveImage(selfHosted, ""); err != nil || img != "ubuntu:24.04" {
+		t.Fatalf("expected ubuntu:24.04 fallback for self-hosted, got %q (err=%v)", img, err)
+	}
+
+	selfHosted22 := &Job{ID: "self22", RunsOn: RunsOnValue{Labels: []string{"self-hosted", "ubuntu-22.04"}}}
+	if img, err := ResolveImage(selfHosted22, ""); err != nil || img != "ubuntu:22.04" {
+		t.Fatalf("expected ubuntu:22.04 for [self-hosted, ubuntu-22.04], got %q (err=%v)", img, err)
+	}
+
+	selfHostedMac := &Job{ID: "selfmac", RunsOn: RunsOnValue{Labels: []string{"self-hosted", "macos-14"}}}
+	if _, err := ResolveImage(selfHostedMac, ""); err == nil {
+		t.Fatal("expected error for [self-hosted, macos-14] without --image")
+	}
 }
 
 func TestAllWorkflowFixturesParseAndResolve(t *testing.T) {
