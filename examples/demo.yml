@@ -1,0 +1,23 @@
+name: Demo CI
+on: [push]
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    container: alpine:3.21
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Prepare migrations
+        run: |
+          mkdir -p ./migrations
+          echo "-- create users table" > ./migrations/001_init.sql
+
+      - name: Run migrations
+        run: |
+          ls ./db/migrations
+          echo "Migrations applied!"
+
+      - name: Run tests
+        run: echo "All tests passed!"

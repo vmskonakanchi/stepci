@@ -20,6 +20,9 @@ import (
 	"golang.org/x/term"
 )
 
+// Version is injected at build time via -ldflags; defaults to v0.1.0.
+var Version = "0.1.0"
+
 // RunOptions holds CLI flags for `stepci run`.
 type RunOptions struct {
 	WorkflowPath string
@@ -46,8 +49,9 @@ func (o RunOptions) effectivePauseOnFail() bool {
 // NewRootCmd builds the top-level `stepci` CLI command.
 func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "stepci",
-		Short: "Interactive local CI/CD step-debugger for GitHub Actions",
+		Use:     "stepci",
+		Version: Version,
+		Short:   "Interactive local CI/CD step-debugger for GitHub Actions",
 		Long:  "Run GitHub Actions workflows locally in Docker with per-step snapshots, breakpoints, pause-on-fail, live step editing, and YAML diff export.",
 	}
 

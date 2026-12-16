@@ -246,6 +246,12 @@ func TestAllWorkflowFixturesParseAndResolve(t *testing.T) {
 			wantImage: "ubuntu:22.04",
 			wantSteps: 4,
 		},
+		{
+			file:      "../../examples/demo.yml",
+			jobID:     "demo",
+			wantImage: "alpine:3.21",
+			wantSteps: 4,
+		},
 	}
 
 	for _, tc := range cases {

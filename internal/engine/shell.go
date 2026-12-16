@@ -63,22 +63,28 @@ func (d *DockerEngine) OpenInteractiveShell(ctx context.Context, containerID, wo
 	})
 	defer stopResize()
 
-	errCh := make(chan error, 2)
+	stopStdin := make(chan struct{})
+	stdinDone := make(chan struct{})
+	go func() {
+		defer close(stdinDone)
+		forwardStdinToConn(ctx, fd, os.Stdin, attached.Conn, attached.CloseWrite, stopStdin)
+	}()
+
+	errCh := make(chan error, 1)
 	go func() {
 		_, copyErr := io.Copy(os.Stdout, attached.Reader)
 		errCh <- copyErr
 	}()
-	go func() {
-		_, _ = io.Copy(attached.Conn, os.Stdin)
-		_ = attached.CloseWrite()
-	}()
 
+	var retErr error
 	select {
-	case copyErr := <-errCh:
-		return copyErr
+	case retErr = <-errCh:
 	case <-ctx.Done():
-		return ctx.Err()
+		retErr = ctx.Err()
 	}
+	close(stopStdin)
+	<-stdinDone
+	return retErr
 }
 
 func buildInteractiveShellCmd(workDir string) []string {
