@@ -61,7 +61,9 @@ When paused (`stepci [step N: "..."] >`):
 
 | Command | Behavior |
 | :--- | :--- |
-| `show` | Print current step script, status/exit code, masked `env`, and working directory |
+| `why` | Reprint why the debugger paused (error summary + next actions) |
+| `clear` | Clear the terminal and keep the failure/status banner pinned at top |
+| `show` | Print current step script, error output, status/exit code, masked `env`, and working directory |
 | `shell` | Open an interactive `bash`/`sh` TTY inside the container at the exact step state |
 | `edit` | Edit the current step's `run:` script in `$EDITOR` (kept in memory until `export`) |
 | `retry` | Roll back to the clean pre-step snapshot and re-run the (edited) step |

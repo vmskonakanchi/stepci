@@ -57,14 +57,14 @@ func (m *mockBackend) CopyWorkspace(_ context.Context, containerID, _, _ string)
 	return nil
 }
 
-func (m *mockBackend) ExecStep(_ context.Context, containerID, script, _ string, _ string, _ []string, stdout, _ io.Writer) (int, error) {
+func (m *mockBackend) ExecStep(_ context.Context, containerID, script, _ string, _ string, _ []string, stdout, stderr io.Writer) (int, error) {
 	if strings.Contains(script, "printf '%s' \"$PATH\"") {
 		_, _ = io.WriteString(stdout, "/usr/local/bin:/usr/bin:/bin")
 		return 0, nil
 	}
 	if strings.Contains(script, "ls ./db/migrations") {
 		m.containers[containerID]["/tmp/dirty"] = "broken"
-		_, _ = io.WriteString(stdout, "ls: ./db/migrations: No such file or directory\n")
+		_, _ = io.WriteString(stderr, "ls: ./db/migrations: No such file or directory\n")
 		return 2, nil
 	}
 	if strings.Contains(script, "ls ./migrations") {
@@ -134,7 +134,7 @@ func TestDebuggerPauseOnFailEditRetryDiffExportContinue(t *testing.T) {
 		backend, wf, job, editor, "ubuntu:24.04", t.TempDir(), nil, secrets, masker, &out,
 	)
 
-	cmds := []string{"show", "edit", "retry", "diff", "export", "continue"}
+	cmds := []string{"why", "clear", "show", "edit", "retry", "diff", "export", "continue"}
 	cmdIdx := 0
 
 	dbg, err := NewDebugger(DebuggerConfig{
@@ -170,7 +170,13 @@ func TestDebuggerPauseOnFailEditRetryDiffExportContinue(t *testing.T) {
 	if strings.Contains(output, "super-secret-value") {
 		t.Fatalf("secret leaked in debugger output:\n%s", output)
 	}
-	if !strings.Contains(output, "Step 3 passed!") {
+	if count := strings.Count(output, "PAUSED ON FAILURE"); count < 3 {
+		t.Fatalf("expected pinned failure banner on pause, why, and clear (got %d):\n%s", count, output)
+	}
+	if !strings.Contains(output, "ls: ./db/migrations: No such file or directory") {
+		t.Fatalf("expected stderr failure message in pinned banner:\n%s", output)
+	}
+	if !strings.Contains(output, "STEP 3 PASSED") {
 		t.Fatalf("expected Step 3 retry to pass:\n%s", output)
 	}
 	if !strings.Contains(output, "001_init.sql") {

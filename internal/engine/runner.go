@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/vmskonakanchi/stepci/internal/workflow"
 )
@@ -32,6 +33,82 @@ type StepResult struct {
 	Env        map[string]string
 	WorkingDir string
 	BuiltIn    bool
+	StdoutTail string
+	StderrTail string
+	OutputTail string
+}
+
+// FailureReason returns a concise, masked summary of why the step failed.
+func (r *StepResult) FailureReason() string {
+	if r == nil {
+		return ""
+	}
+	var parts []string
+	if r.Err != nil {
+		parts = append(parts, r.Err.Error())
+	}
+	tail := strings.TrimSpace(r.StderrTail)
+	if tail == "" {
+		tail = strings.TrimSpace(r.OutputTail)
+	}
+	if tail != "" {
+		lines := lastNonEmptyLines(tail, 10)
+		if len(lines) > 0 {
+			parts = append(parts, strings.Join(lines, "\n"))
+		}
+	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("(step exited with code %d and produced no output)", r.ExitCode)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func lastNonEmptyLines(s string, maxLines int) []string {
+	raw := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	var nonEmpty []string
+	for _, line := range raw {
+		if strings.TrimSpace(line) != "" {
+			nonEmpty = append(nonEmpty, line)
+		}
+	}
+	if len(nonEmpty) > maxLines {
+		return nonEmpty[len(nonEmpty)-maxLines:]
+	}
+	return nonEmpty
+}
+
+// tailBuffer is a thread-safe bounded buffer retaining the most recent maxBytes written.
+type tailBuffer struct {
+	mu       sync.Mutex
+	maxBytes int
+	buf      []byte
+}
+
+func newTailBuffer(maxBytes int) *tailBuffer {
+	return &tailBuffer{maxBytes: maxBytes}
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if len(p) >= t.maxBytes {
+		t.buf = append(t.buf[:0], p[len(p)-t.maxBytes:]...)
+		return len(p), nil
+	}
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.maxBytes {
+		excess := len(t.buf) - t.maxBytes
+		copy(t.buf, t.buf[excess:])
+		t.buf = t.buf[:t.maxBytes]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
 }
 
 // SessionRunner orchestrates container lifecycle, per-step snapshots, execution, and rollback.
@@ -216,15 +293,21 @@ func (r *SessionRunner) RunStep(ctx context.Context, stepIdx int) (*StepResult, 
 	script := workflow.SubstituteVars(rawScript, effEnv, r.secrets, workflow.DefaultWorkspaceDir)
 	shellSpec := workflow.EffectiveShell(r.wf, r.job, step)
 
-	var outWriter io.Writer = r.out
-	if r.masker != nil {
-		outWriter = r.masker
-	}
+	outTail := newTailBuffer(8192)
+	errTail := newTailBuffer(8192)
+	combinedTail := newTailBuffer(8192)
 
-	exitCode, err := r.backend.ExecStep(ctx, r.containerID, script, shellSpec, cwd, envMapToSlice(effEnv), outWriter, outWriter)
-	if r.masker != nil {
-		_ = r.masker.Flush()
+	outDst := r.out
+	if outDst == nil {
+		outDst = io.Discard
 	}
+	secretVals := workflow.CollectSecretValues(r.secrets)
+	stdoutMask := workflow.NewMaskWriter(io.MultiWriter(outDst, outTail, combinedTail), secretVals)
+	stderrMask := workflow.NewMaskWriter(io.MultiWriter(outDst, errTail, combinedTail), secretVals)
+
+	exitCode, err := r.backend.ExecStep(ctx, r.containerID, script, shellSpec, cwd, envMapToSlice(effEnv), stdoutMask, stderrMask)
+	_ = stdoutMask.Flush()
+	_ = stderrMask.Flush()
 	r.dirty = true
 
 	if err != nil {
@@ -235,6 +318,9 @@ func (r *SessionRunner) RunStep(ctx context.Context, stepIdx int) (*StepResult, 
 			Script:     rawScript,
 			Env:        effEnv,
 			WorkingDir: cwd,
+			StdoutTail: outTail.String(),
+			StderrTail: errTail.String(),
+			OutputTail: combinedTail.String(),
 		}, nil
 	}
 
@@ -256,6 +342,9 @@ func (r *SessionRunner) RunStep(ctx context.Context, stepIdx int) (*StepResult, 
 		Script:     rawScript,
 		Env:        effEnv,
 		WorkingDir: cwd,
+		StdoutTail: outTail.String(),
+		StderrTail: errTail.String(),
+		OutputTail: combinedTail.String(),
 	}, nil
 }
 

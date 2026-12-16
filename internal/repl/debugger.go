@@ -64,10 +64,27 @@ func NewDebugger(cfg DebuggerConfig) (*Debugger, error) {
 	}
 
 	if cfg.ReadLineFunc == nil && d.hasTTY {
+		completer := readline.NewPrefixCompleter(
+			readline.PcItem("show"),
+			readline.PcItem("why"),
+			readline.PcItem("error"),
+			readline.PcItem("shell"),
+			readline.PcItem("edit"),
+			readline.PcItem("retry"),
+			readline.PcItem("rollback"),
+			readline.PcItem("next"),
+			readline.PcItem("continue"),
+			readline.PcItem("diff"),
+			readline.PcItem("export"),
+			readline.PcItem("clear"),
+			readline.PcItem("help"),
+			readline.PcItem("quit"),
+		)
 		rl, err := readline.NewEx(&readline.Config{
 			Prompt:          "stepci > ",
 			InterruptPrompt: "^C",
 			EOFPrompt:       "quit",
+			AutoComplete:    completer,
 			Stdout:          cfg.Out,
 			Stderr:          os.Stderr,
 		})
@@ -104,7 +121,6 @@ func (d *Debugger) Run(ctx context.Context) error {
 
 		step := &steps[stepIdx]
 		if MatchesBreak(d.cfg.BreakStep, step) {
-			fmt.Fprintf(d.cfg.Out, "\n⏸ Breakpoint hit before Step %d: %q\n", step.Index, workflow.DisplayStepName(step))
 			nextIdx, done, err := d.enterREPL(ctx, stepIdx, pausePreStep, nil)
 			if err != nil {
 				return err
@@ -123,14 +139,9 @@ func (d *Debugger) Run(ctx context.Context) error {
 		}
 
 		failed := res.ExitCode != 0 || res.Err != nil
-		if res.Err != nil {
-			fmt.Fprintf(d.cfg.Out, "Error: %v\n", res.Err)
-		}
 
 		if failed && !step.ContinueOnError {
 			if d.cfg.PauseOnFail {
-				fmt.Fprintf(d.cfg.Out, "\n❌ Step %d (%q) failed with exit code %d.\n",
-					step.Index, workflow.DisplayStepName(step), res.ExitCode)
 				nextIdx, done, err := d.enterREPL(ctx, stepIdx, pauseFailedStep, res)
 				if err != nil {
 					return err
@@ -140,6 +151,9 @@ func (d *Debugger) Run(ctx context.Context) error {
 				}
 				stepIdx = nextIdx
 				continue
+			}
+			if res.Err != nil {
+				fmt.Fprintf(d.cfg.Out, "Error: %v\n", res.Err)
 			}
 			return fmt.Errorf("step %d (%s) failed with exit code %d",
 				step.Index, workflow.DisplayStepName(step), res.ExitCode)

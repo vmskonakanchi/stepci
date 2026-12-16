@@ -18,6 +18,8 @@ func (d *Debugger) enterREPL(
 	state pauseState,
 	lastResult *engine.StepResult,
 ) (int, bool, error) {
+	d.renderBanner(stepIdx, state, lastResult)
+
 	for {
 		if ctx.Err() != nil {
 			return stepIdx, false, ctx.Err()
@@ -39,6 +41,15 @@ func (d *Debugger) enterREPL(
 		case "help", "?":
 			d.printHelp()
 
+		case "why", "error", "status":
+			d.renderBanner(stepIdx, state, lastResult)
+
+		case "clear", "cls":
+			if d.hasTTY {
+				fmt.Fprint(d.cfg.Out, "\033[H\033[2J")
+			}
+			d.renderBanner(stepIdx, state, lastResult)
+
 		case "show":
 			d.cmdShow(stepIdx, state, lastResult)
 
@@ -46,6 +57,7 @@ func (d *Debugger) enterREPL(
 			if err := d.cfg.Runner.OpenShell(ctx, stepIdx); err != nil {
 				fmt.Fprintf(d.cfg.Out, "shell error: %v\n", err)
 			}
+			d.renderBanner(stepIdx, state, lastResult)
 
 		case "edit":
 			if state == pauseCompleted {
@@ -66,6 +78,7 @@ func (d *Debugger) enterREPL(
 			if updated != current {
 				d.cfg.Editor.SetStepRun(stepIdx, updated)
 				fmt.Fprintf(d.cfg.Out, "Updated Step %d in memory. Run `retry` to test or `diff` to inspect.\n", step.Index)
+				d.renderBanner(stepIdx, state, lastResult)
 			} else {
 				fmt.Fprintln(d.cfg.Out, "No changes made.")
 			}
@@ -84,6 +97,7 @@ func (d *Debugger) enterREPL(
 			state = pausePreStep
 			lastResult = nil
 			fmt.Fprintf(d.cfg.Out, "Restored clean state before Step %d.\n", step.Index)
+			d.renderBanner(stepIdx, state, lastResult)
 
 		case "retry":
 			if state == pauseCompleted {
@@ -105,15 +119,12 @@ func (d *Debugger) enterREPL(
 				continue
 			}
 			lastResult = res
-			if res.Err != nil {
-				fmt.Fprintf(d.cfg.Out, "Error: %v\n", res.Err)
-			}
 			if res.ExitCode == 0 && res.Err == nil {
 				state = pausePassedStep
-				fmt.Fprintf(d.cfg.Out, "✅ Step %d passed! Run `continue`, `next`, `diff`, or `export`.\n", step.Index)
+				d.renderBanner(stepIdx, state, lastResult)
 			} else {
 				state = pauseFailedStep
-				fmt.Fprintf(d.cfg.Out, "❌ Step %d failed (exit code %d).\n", step.Index, res.ExitCode)
+				d.renderBanner(stepIdx, state, lastResult)
 			}
 
 		case "next", "n", "continue", "c":
@@ -131,12 +142,9 @@ func (d *Debugger) enterREPL(
 				}
 				lastResult = res
 				failed := res.ExitCode != 0 || res.Err != nil
-				if res.Err != nil {
-					fmt.Fprintf(d.cfg.Out, "Error: %v\n", res.Err)
-				}
 				if failed && !step.ContinueOnError {
 					state = pauseFailedStep
-					fmt.Fprintf(d.cfg.Out, "❌ Step %d failed (exit code %d).\n", step.Index, res.ExitCode)
+					d.renderBanner(stepIdx, state, lastResult)
 					continue
 				}
 				fmt.Fprintf(d.cfg.Out, "✅ Step %d passed.\n", step.Index)
@@ -173,7 +181,8 @@ func (d *Debugger) enterREPL(
 				state = pausePreStep
 				lastResult = nil
 				nextStep := &d.cfg.Job.Steps[stepIdx]
-				fmt.Fprintf(d.cfg.Out, "\n⏸ Paused before Step %d: %q\n", nextStep.Index, workflow.DisplayStepName(nextStep))
+				fmt.Fprintf(d.cfg.Out, "\nMoving to Step %d: %q\n", nextStep.Index, workflow.DisplayStepName(nextStep))
+				d.renderBanner(stepIdx, state, lastResult)
 				continue
 			}
 			return nextIdx, false, nil
@@ -229,6 +238,16 @@ func (d *Debugger) cmdShow(stepIdx int, state pauseState, lastResult *engine.Ste
 
 	fmt.Fprintf(d.cfg.Out, "Step %d: %s\n", step.Index, workflow.DisplayStepName(step))
 	fmt.Fprintf(d.cfg.Out, "Status: %s\n", status)
+	if state == pauseFailedStep && lastResult != nil {
+		reason := lastResult.FailureReason()
+		if d.cfg.Masker != nil {
+			reason = d.cfg.Masker.MaskString(reason)
+		}
+		fmt.Fprintln(d.cfg.Out, "Error:")
+		for _, line := range strings.Split(reason, "\n") {
+			fmt.Fprintf(d.cfg.Out, "  %s\n", line)
+		}
+	}
 	fmt.Fprintf(d.cfg.Out, "Working directory: %s\n", cwd)
 	if step.Uses != "" {
 		fmt.Fprintf(d.cfg.Out, "Uses: %s\n", step.Uses)
@@ -258,16 +277,62 @@ func (d *Debugger) cmdShow(stepIdx int, state pauseState, lastResult *engine.Ste
 	}
 }
 
+func (d *Debugger) renderBanner(stepIdx int, state pauseState, lastResult *engine.StepResult) {
+	border := "┌──────────────────────────────────────────────────────────────────"
+	footer := "└──────────────────────────────────────────────────────────────────"
+	step := &d.cfg.Job.Steps[stepIdx]
+	name := workflow.DisplayStepName(step)
+
+	fmt.Fprintln(d.cfg.Out, "")
+	fmt.Fprintln(d.cfg.Out, border)
+	switch state {
+	case pauseFailedStep:
+		exitCode := 1
+		if lastResult != nil {
+			exitCode = lastResult.ExitCode
+		}
+		fmt.Fprintf(d.cfg.Out, "│ ❌ PAUSED ON FAILURE — Step %d: %q (exit code %d)\n", step.Index, name, exitCode)
+		if lastResult != nil {
+			reason := lastResult.FailureReason()
+			if d.cfg.Masker != nil {
+				reason = d.cfg.Masker.MaskString(reason)
+			}
+			fmt.Fprintln(d.cfg.Out, "│ Error:")
+			for _, line := range strings.Split(reason, "\n") {
+				fmt.Fprintf(d.cfg.Out, "│   %s\n", line)
+			}
+		}
+		fmt.Fprintln(d.cfg.Out, "│")
+		fmt.Fprintln(d.cfg.Out, "│ Next: shell (inspect) | edit (fix script) | retry (re-run) | clear (pin top)")
+	case pausePreStep:
+		fmt.Fprintf(d.cfg.Out, "│ ⏸ PAUSED BEFORE STEP %d: %q\n", step.Index, name)
+		fmt.Fprintln(d.cfg.Out, "│ Next: show / edit (inspect/tweak) | shell | next / continue (run)")
+	case pausePassedStep:
+		editedNote := ""
+		if d.cfg.Editor.HasEdits() {
+			editedNote = " | diff / export (save YAML)"
+		}
+		fmt.Fprintf(d.cfg.Out, "│ ✅ STEP %d PASSED: %q\n", step.Index, name)
+		fmt.Fprintf(d.cfg.Out, "│ Next: continue / next (advance)%s\n", editedNote)
+	case pauseCompleted:
+		fmt.Fprintf(d.cfg.Out, "│ 🎉 JOB %q COMPLETED WITH UNEXPORTED EDITS\n", d.cfg.Job.ID)
+		fmt.Fprintln(d.cfg.Out, "│ Next: diff (review) | export (save to YAML) | quit (discard)")
+	}
+	fmt.Fprintln(d.cfg.Out, footer)
+}
+
 func (d *Debugger) printHelp() {
-	fmt.Fprintln(d.cfg.Out, `Commands:
-  show        Show current step script, status, env (secrets masked), and working dir
-  shell       Open an interactive shell inside the container at the current state
-  edit        Edit the current step's run script in $EDITOR (stored in memory)
-  retry       Restore pre-step snapshot and re-run the current step
-  rollback    Revert container filesystem and env to the pre-step snapshot
-  next (n)    Commit/run this step and pause before the next step
-  continue (c) Commit/run this step and continue to next breakpoint, failure, or end
-  diff        Show unified diff between original YAML and live edits
-  export      Write working edits back to the workflow YAML file
-  quit (q)    Exit debugger and clean up temporary containers/snapshots`)
+	fmt.Fprintln(d.cfg.Out, "Commands:")
+	fmt.Fprintln(d.cfg.Out, "  why          Reprint why the debugger paused (error summary + next actions)")
+	fmt.Fprintln(d.cfg.Out, "  clear        Clear screen and keep the failure/status banner pinned at top")
+	fmt.Fprintln(d.cfg.Out, "  show         Show current step script, error output, env (secrets masked), and cwd")
+	fmt.Fprintln(d.cfg.Out, "  shell        Open an interactive shell inside the container at the current state")
+	fmt.Fprintln(d.cfg.Out, "  edit         Edit the current step's run script in $EDITOR (stored in memory)")
+	fmt.Fprintln(d.cfg.Out, "  retry        Restore pre-step snapshot and re-run the current step")
+	fmt.Fprintln(d.cfg.Out, "  rollback     Revert container filesystem and env to the pre-step snapshot")
+	fmt.Fprintln(d.cfg.Out, "  next (n)     Commit/run this step and pause before the next step")
+	fmt.Fprintln(d.cfg.Out, "  continue (c) Commit/run this step and continue to next breakpoint, failure, or end")
+	fmt.Fprintln(d.cfg.Out, "  diff         Show unified diff between original YAML and live edits")
+	fmt.Fprintln(d.cfg.Out, "  export       Write working changes back to the workflow YAML file")
+	fmt.Fprintln(d.cfg.Out, "  quit (q)     Exit debugger and clean up temporary containers/snapshots")
 }
