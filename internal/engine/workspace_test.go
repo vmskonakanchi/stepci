@@ -69,6 +69,9 @@ func TestCreateWorkspaceTarRespectsGitignoreAndUncommitted(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read tar: %v", err)
 		}
+		if hdr.Uid != 0 || hdr.Gid != 0 {
+			t.Fatalf("expected normalized uid/gid 0:0 for %s, got %d:%d", hdr.Name, hdr.Uid, hdr.Gid)
+		}
 		if hdr.Typeflag == tar.TypeReg {
 			b, _ := io.ReadAll(tr)
 			entries[hdr.Name] = string(b)

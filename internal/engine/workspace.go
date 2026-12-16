@@ -52,7 +52,7 @@ func CreateWorkspaceTar(rootDir string) (*bytes.Buffer, error) {
 		if err != nil {
 			return nil, fmt.Errorf("tar header %s: %w", rel, err)
 		}
-		hdr.Name = filepath.ToSlash(rel)
+		normalizeTarHeader(hdr, filepath.ToSlash(rel))
 
 		if err := tw.WriteHeader(hdr); err != nil {
 			return nil, fmt.Errorf("write tar header %s: %w", rel, err)
@@ -166,10 +166,11 @@ func addDirToTar(tw *tar.Writer, absRoot, relDir string) error {
 		if err != nil {
 			return err
 		}
-		hdr.Name = filepath.ToSlash(rel)
-		if info.IsDir() && !strings.HasSuffix(hdr.Name, "/") {
-			hdr.Name += "/"
+		name := filepath.ToSlash(rel)
+		if info.IsDir() && !strings.HasSuffix(name, "/") {
+			name += "/"
 		}
+		normalizeTarHeader(hdr, name)
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}
@@ -210,4 +211,14 @@ func CreateSingleFileTar(name string, content []byte, mode int64) (*bytes.Buffer
 		return nil, err
 	}
 	return &buf, nil
+}
+
+// normalizeTarHeader resets host UID/GID ownership to root (0:0) so Git and build tools
+// inside root containers do not hit `dubious ownership` errors on copied workspaces.
+func normalizeTarHeader(hdr *tar.Header, name string) {
+	hdr.Name = name
+	hdr.Uid = 0
+	hdr.Gid = 0
+	hdr.Uname = ""
+	hdr.Gname = ""
 }

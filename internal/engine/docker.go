@@ -124,6 +124,10 @@ func (d *DockerEngine) CopyWorkspace(ctx context.Context, containerID, srcDir, d
 	if err != nil {
 		return fmt.Errorf("copy workspace to container: %w", err)
 	}
+
+	// Also mark destDir safe for Git in case the container runs as a non-root user.
+	safeGitCmd := fmt.Sprintf("if command -v git >/dev/null 2>&1; then git config --global --add safe.directory %q || true; fi", destDir)
+	_, _ = d.ExecCommand(ctx, containerID, []string{"/bin/sh", "-c", safeGitCmd}, "/", nil, io.Discard, io.Discard)
 	return nil
 }
 
