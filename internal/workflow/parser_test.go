@@ -123,6 +123,82 @@ func TestSessionEditorDiffAndExportPreservesComments(t *testing.T) {
 	}
 }
 
+func TestSessionEditorSurgicalSplicePreservesBlankLinesAndIndent(t *testing.T) {
+	original := `name: Custom Formatting
+on: [push, pull_request]
+
+
+jobs:
+    custom:
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: First
+              run: echo "one"
+
+            # Keep this blank line and comment!
+            - name: Second
+              run: |
+                  echo "alpha"
+
+                  echo "beta"
+
+            - run: echo "inline-dash"
+              env:
+                  FOO: "bar"
+`
+	tmpPath := filepath.Join(t.TempDir(), "ci.yml")
+	if err := os.WriteFile(tmpPath, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wf, err := LoadWorkflow(tmpPath)
+	if err != nil {
+		t.Fatalf("LoadWorkflow: %v", err)
+	}
+	editor := NewSessionEditor(wf, "custom")
+
+	// Edit step 2 (4-space indent + internal blank line) and step 3 (- run: to multi-line).
+	editor.SetStepRun(1, "echo \"fixed-alpha\"\necho \"fixed-beta\"\n")
+	editor.SetStepRun(2, "echo \"line-1\"\necho \"line-2\"\n")
+
+	diff, err := editor.UnifiedDiff()
+	if err != nil {
+		t.Fatalf("UnifiedDiff: %v", err)
+	}
+	// Untouched lines (double blank lines, 4-space indent, comments, env) must NOT appear as diffs.
+	if strings.Contains(diff, "-jobs:") || strings.Contains(diff, "-    custom:") || strings.Contains(diff, "-            # Keep") {
+		t.Fatalf("diff modified untouched lines/formatting:\n%s", diff)
+	}
+
+	if err := editor.Export(); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+
+	gotBytes, err := os.ReadFile(tmpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(gotBytes)
+
+	for _, mustKeep := range []string{
+		"on: [push, pull_request]\n\n\njobs:",
+		"    custom:\n        runs-on: ubuntu-latest\n\n        steps:",
+		"            - name: First\n              run: echo \"one\"\n\n            # Keep this blank line and comment!",
+		"                  echo \"fixed-alpha\"\n                  echo \"fixed-beta\"",
+		"            - run: |\n                echo \"line-1\"\n                echo \"line-2\"\n              env:\n                  FOO: \"bar\"",
+	} {
+		if !strings.Contains(got, mustKeep) {
+			t.Fatalf("expected exported YAML to preserve %q\nGot:\n%s", mustKeep, got)
+		}
+	}
+
+	// Re-parse exported YAML to guarantee it remains valid YAML.
+	if _, err := LoadWorkflow(tmpPath); err != nil {
+		t.Fatalf("exported YAML failed re-parse: %v\n%s", err, got)
+	}
+}
+
 func TestResolveImageRejectsMacOS(t *testing.T) {
 	job := &Job{ID: "mac", RunsOn: RunsOnValue{Labels: []string{"macos-latest"}}}
 	if _, err := ResolveImage(job, ""); err == nil {

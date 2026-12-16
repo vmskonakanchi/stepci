@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"sort"
@@ -49,14 +48,23 @@ func (e *SessionEditor) HasEdits() bool {
 	return len(e.overrides) > 0
 }
 
-// RenderModifiedYAML applies all in-memory step edits onto a cloned YAML AST and serializes it.
+type lineEdit struct {
+	startLine   int // 0-based inclusive
+	endLine     int // 0-based exclusive
+	replacement []string
+}
+
+// RenderModifiedYAML splices only the modified `run:` blocks into the original YAML bytes,
+// leaving all untouched lines, blank lines, comments, and custom indentation intact.
 func (e *SessionEditor) RenderModifiedYAML() ([]byte, error) {
 	if e.wf.RawNode == nil {
 		return nil, fmt.Errorf("workflow AST not available")
 	}
+	if len(e.overrides) == 0 {
+		return append([]byte(nil), e.wf.OriginalBytes...), nil
+	}
 
-	root := cloneNode(e.wf.RawNode)
-	doc := root
+	doc := e.wf.RawNode
 	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {
 		doc = doc.Content[0]
 	}
@@ -74,13 +82,16 @@ func (e *SessionEditor) RenderModifiedYAML() ([]byte, error) {
 		return nil, fmt.Errorf("steps sequence not found for job %q", e.jobID)
 	}
 
-	indices := make([]int, 0, len(e.overrides))
-	for idx := range e.overrides {
-		indices = append(indices, idx)
+	orig := string(e.wf.OriginalBytes)
+	lineSep := "\n"
+	if strings.Contains(orig, "\r\n") {
+		lineSep = "\r\n"
+		orig = strings.ReplaceAll(orig, "\r\n", "\n")
 	}
-	sort.Ints(indices)
+	lines := strings.Split(orig, "\n")
 
-	for _, idx := range indices {
+	var edits []lineEdit
+	for idx, script := range e.overrides {
 		if idx < 0 || idx >= len(stepsNode.Content) {
 			return nil, fmt.Errorf("step index %d out of range", idx)
 		}
@@ -88,19 +99,194 @@ func (e *SessionEditor) RenderModifiedYAML() ([]byte, error) {
 		if stepNode.Kind != yaml.MappingNode {
 			return nil, fmt.Errorf("step %d is not a YAML mapping", idx+1)
 		}
-		setStepRunNode(stepNode, e.overrides[idx])
+		ed, err := buildStepRunLineEdit(e.wf.RawNode, stepNode, lines, script)
+		if err != nil {
+			return nil, fmt.Errorf("step %d: %w", idx+1, err)
+		}
+		edits = append(edits, ed)
 	}
 
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(root); err != nil {
-		return nil, fmt.Errorf("encode modified YAML: %w", err)
+	// Apply edits bottom-to-top so earlier line indices remain valid.
+	sort.Slice(edits, func(i, j int) bool {
+		return edits[i].startLine > edits[j].startLine
+	})
+
+	for _, ed := range edits {
+		updated := make([]string, 0, len(lines)-(ed.endLine-ed.startLine)+len(ed.replacement))
+		updated = append(updated, lines[:ed.startLine]...)
+		updated = append(updated, ed.replacement...)
+		updated = append(updated, lines[ed.endLine:]...)
+		lines = updated
 	}
-	if err := enc.Close(); err != nil {
-		return nil, fmt.Errorf("close YAML encoder: %w", err)
+
+	out := strings.Join(lines, lineSep)
+	return []byte(out), nil
+}
+
+func buildStepRunLineEdit(root, stepNode *yaml.Node, lines []string, newScript string) (lineEdit, error) {
+	keyNode, valNode := findMapPair(stepNode, "run")
+	if keyNode == nil || valNode == nil {
+		// Fallback: insert `run:` at the end of the step mapping.
+		lastLine := maxNodeLine(stepNode) - 1
+		if lastLine < 0 || lastLine >= len(lines) {
+			return lineEdit{}, fmt.Errorf("cannot locate step lines in YAML")
+		}
+		indent := strings.Repeat(" ", stepContentColumn(stepNode)-1)
+		rep := formatRunProperty(indent, indent+"  ", newScript, false)
+		return lineEdit{
+			startLine:   lastLine + 1,
+			endLine:     lastLine + 1,
+			replacement: rep,
+		}, nil
 	}
-	return buf.Bytes(), nil
+
+	startLine := keyNode.Line - 1
+	if startLine < 0 || startLine >= len(lines) {
+		return lineEdit{}, fmt.Errorf("invalid run line %d", keyNode.Line)
+	}
+
+	// Limit scan up to the next AST node after `run:` (or EOF excluding trailing split element).
+	limitLine := len(lines)
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		limitLine = len(lines) - 1
+	}
+	if nextLine := findNextASTLine(root, keyNode, valNode); nextLine > 0 && nextLine-1 < limitLine {
+		limitLine = nextLine - 1
+	}
+
+	keyCol0 := keyNode.Column - 1
+	prefix := ""
+	if keyCol0 <= len(lines[startLine]) {
+		prefix = lines[startLine][:keyCol0]
+	} else {
+		prefix = strings.Repeat(" ", keyCol0)
+	}
+
+	isBlockStyle := valNode.Style == yaml.LiteralStyle || valNode.Style == yaml.FoldedStyle
+	bodyIndent := strings.Repeat(" ", keyCol0+2)
+	endLine := startLine + 1
+
+	if isBlockStyle {
+		detectedIndent := ""
+		minIndent := keyCol0 + 1
+		lastContent := startLine
+		for i := startLine + 1; i < limitLine; i++ {
+			ln := lines[i]
+			if strings.TrimSpace(ln) == "" {
+				continue
+			}
+			lead := leadingSpaces(ln)
+			if lead < minIndent {
+				break
+			}
+			if detectedIndent == "" {
+				detectedIndent = ln[:lead]
+			}
+			lastContent = i
+		}
+		if detectedIndent != "" {
+			bodyIndent = detectedIndent
+		}
+		endLine = lastContent + 1
+	} else {
+		// Plain or quoted scalar may wrap onto deeper-indented continuation lines.
+		lastContent := startLine
+		for i := startLine + 1; i < limitLine; i++ {
+			ln := lines[i]
+			trimmed := strings.TrimSpace(ln)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				break
+			}
+			if leadingSpaces(ln) <= keyCol0 {
+				break
+			}
+			lastContent = i
+		}
+		endLine = lastContent + 1
+	}
+
+	rep := formatRunProperty(prefix, bodyIndent, newScript, isBlockStyle)
+	return lineEdit{
+		startLine:   startLine,
+		endLine:     endLine,
+		replacement: rep,
+	}, nil
+}
+
+func formatRunProperty(prefix, bodyIndent, script string, preferBlock bool) []string {
+	trimmed := strings.TrimSuffix(script, "\n")
+	if strings.Contains(trimmed, "\n") || (preferBlock && trimmed != "") {
+		// Keep literal block style when multi-line or originally block-styled.
+		if strings.Contains(trimmed, "\n") || preferBlock {
+			out := []string{prefix + "run: |"}
+			for _, ln := range strings.Split(trimmed, "\n") {
+				if ln == "" {
+					out = append(out, "")
+				} else {
+					out = append(out, bodyIndent+ln)
+				}
+			}
+			return out
+		}
+	}
+
+	scalar, err := yaml.Marshal(trimmed)
+	if err != nil {
+		return []string{fmt.Sprintf("%srun: %q", prefix, trimmed)}
+	}
+	scalarStr := strings.TrimRight(string(scalar), "\n")
+	return []string{prefix + "run: " + scalarStr}
+}
+
+func leadingSpaces(s string) int {
+	n := 0
+	for n < len(s) && s[n] == ' ' {
+		n++
+	}
+	return n
+}
+
+func stepContentColumn(stepNode *yaml.Node) int {
+	if len(stepNode.Content) > 0 && stepNode.Content[0].Column > 0 {
+		return stepNode.Content[0].Column
+	}
+	if stepNode.Column > 0 {
+		return stepNode.Column + 2
+	}
+	return 9
+}
+
+func maxNodeLine(n *yaml.Node) int {
+	if n == nil {
+		return 0
+	}
+	m := n.Line
+	for _, c := range n.Content {
+		if cm := maxNodeLine(c); cm > m {
+			m = cm
+		}
+	}
+	return m
+}
+
+func findNextASTLine(root, skipA, skipB *yaml.Node) int {
+	best := 0
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if n == nil || n == skipA || n == skipB {
+			return
+		}
+		if n.Line > skipA.Line {
+			if best == 0 || n.Line < best {
+				best = n.Line
+			}
+		}
+		for _, c := range n.Content {
+			walk(c)
+		}
+	}
+	walk(root)
+	return best
 }
 
 // UnifiedDiff returns a git-style unified diff between the original YAML file and in-memory edits.
@@ -159,45 +345,19 @@ func (e *SessionEditor) Export() error {
 	return nil
 }
 
-func setStepRunNode(stepNode *yaml.Node, script string) {
-	valNode := findMapValue(stepNode, "run")
-	if valNode == nil {
-		keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "run"}
-		valNode = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str"}
-		stepNode.Content = append(stepNode.Content, keyNode, valNode)
-	}
-	valNode.Kind = yaml.ScalarNode
-	valNode.Tag = "!!str"
-	valNode.Value = script
-	if strings.Contains(script, "\n") {
-		valNode.Style = yaml.LiteralStyle
-	} else {
-		valNode.Style = 0
-	}
-}
-
-func findMapValue(mapping *yaml.Node, key string) *yaml.Node {
+func findMapPair(mapping *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
 	if mapping == nil || mapping.Kind != yaml.MappingNode {
-		return nil
+		return nil, nil
 	}
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
 		if mapping.Content[i].Value == key {
-			return mapping.Content[i+1]
+			return mapping.Content[i], mapping.Content[i+1]
 		}
 	}
-	return nil
+	return nil, nil
 }
 
-func cloneNode(n *yaml.Node) *yaml.Node {
-	if n == nil {
-		return nil
-	}
-	cp := *n
-	if len(n.Content) > 0 {
-		cp.Content = make([]*yaml.Node, len(n.Content))
-		for i, child := range n.Content {
-			cp.Content[i] = cloneNode(child)
-		}
-	}
-	return &cp
+func findMapValue(mapping *yaml.Node, key string) *yaml.Node {
+	_, v := findMapPair(mapping, key)
+	return v
 }
