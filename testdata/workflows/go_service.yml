@@ -1,0 +1,31 @@
+name: Go Service CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    container: golang:1.23
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure custom bin path
+        run: |
+          mkdir -p /tmp/tools/bin
+          echo "/tmp/tools/bin" >> "$GITHUB_PATH"
+          echo "BUILD_TAG=local-dev" >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        run: |
+          echo "Building tag: $BUILD_TAG"
+          go version
+          go test ./...
+
+      - name: Build binary
+        run: go build -o ./bin/server ./cmd/server

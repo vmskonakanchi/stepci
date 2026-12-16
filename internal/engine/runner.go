@@ -1,0 +1,322 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+
+	"github.com/vmskonakanchi/stepci/internal/workflow"
+)
+
+// Backend abstracts Docker operations so SessionRunner can be tested with mocks or real Docker.
+type Backend interface {
+	EnsureImage(ctx context.Context, image string, logOut io.Writer) error
+	StartContainer(ctx context.Context, image, workDir string, env []string) (string, error)
+	CopyWorkspace(ctx context.Context, containerID, srcDir, destDir string) error
+	ExecStep(ctx context.Context, containerID, script, shellSpec, workDir string, env []string, stdout, stderr io.Writer) (int, error)
+	ReadAndResetGitHubFiles(ctx context.Context, containerID string) (map[string]string, []string, error)
+	CommitSnapshot(ctx context.Context, containerID, comment string) (string, error)
+	RemoveContainer(ctx context.Context, containerID string) error
+	OpenInteractiveShell(ctx context.Context, containerID, workDir string, env []string) error
+	Cleanup(ctx context.Context, keep bool, out io.Writer)
+}
+
+// StepResult captures the outcome and metadata of a single step execution.
+type StepResult struct {
+	StepIndex  int
+	ExitCode   int
+	Err        error
+	Script     string
+	Env        map[string]string
+	WorkingDir string
+	BuiltIn    bool
+}
+
+// SessionRunner orchestrates container lifecycle, per-step snapshots, execution, and rollback.
+type SessionRunner struct {
+	backend     Backend
+	wf          *workflow.Workflow
+	job         *workflow.Job
+	editor      *workflow.SessionEditor
+	image       string
+	hostWorkDir string
+	baseEnv     map[string]string
+	secrets     map[string]string
+	masker      *workflow.MaskWriter
+	out         io.Writer
+
+	containerID string
+	dirty       bool
+	snapshots   map[int]Snapshot
+
+	pendingEnv         map[string]string
+	pendingPathEntries []string
+	basePath           string
+}
+
+// NewSessionRunner constructs a runner for a single workflow job.
+func NewSessionRunner(
+	backend Backend,
+	wf *workflow.Workflow,
+	job *workflow.Job,
+	editor *workflow.SessionEditor,
+	image string,
+	hostWorkDir string,
+	envVars map[string]string,
+	secretVars map[string]string,
+	masker *workflow.MaskWriter,
+	out io.Writer,
+) *SessionRunner {
+	baseEnv := make(map[string]string, len(envVars)+len(secretVars))
+	for k, v := range envVars {
+		baseEnv[k] = v
+	}
+	for k, v := range secretVars {
+		baseEnv[k] = v
+	}
+
+	return &SessionRunner{
+		backend:     backend,
+		wf:          wf,
+		job:         job,
+		editor:      editor,
+		image:       image,
+		hostWorkDir: hostWorkDir,
+		baseEnv:     baseEnv,
+		secrets:     secretVars,
+		masker:      masker,
+		out:         out,
+		snapshots:   make(map[int]Snapshot),
+		pendingEnv:  make(map[string]string),
+	}
+}
+
+// Init pulls the image, boots the base container, copies the workspace, and takes Snapshot[0].
+func (r *SessionRunner) Init(ctx context.Context) error {
+	if err := r.backend.EnsureImage(ctx, r.image, r.out); err != nil {
+		return err
+	}
+
+	cid, err := r.backend.StartContainer(ctx, r.image, workflow.DefaultWorkspaceDir, nil)
+	if err != nil {
+		return err
+	}
+	r.containerID = cid
+
+	// Capture container's default PATH so GITHUB_PATH prepends cleanly.
+	var pathBuf strings.Builder
+	if code, err := r.backend.ExecStep(ctx, cid, "printf '%s' \"$PATH\"", "sh", "/", nil, &pathBuf, io.Discard); err == nil && code == 0 {
+		r.basePath = strings.TrimSpace(pathBuf.String())
+	}
+
+	if err := r.backend.CopyWorkspace(ctx, cid, r.hostWorkDir, workflow.DefaultWorkspaceDir); err != nil {
+		return err
+	}
+
+	imgID, err := r.backend.CommitSnapshot(ctx, cid, "stepci: pre-step 1 baseline")
+	if err != nil {
+		return err
+	}
+
+	r.snapshots[0] = Snapshot{
+		StepIndex:   0,
+		ImageID:     imgID,
+		Env:         cloneEnvMap(r.baseEnv),
+		PathEntries: nil,
+	}
+	r.pendingEnv = cloneEnvMap(r.baseEnv)
+	r.pendingPathEntries = nil
+	r.dirty = false
+	return nil
+}
+
+// ContainerID returns the currently active container ID.
+func (r *SessionRunner) ContainerID() string {
+	return r.containerID
+}
+
+// IsDirty reports whether the active container has uncommitted changes from a step run.
+func (r *SessionRunner) IsDirty() bool {
+	return r.dirty
+}
+
+// StepEnvAndCwd returns the effective masked-ready env map and working directory for stepIdx.
+func (r *SessionRunner) StepEnvAndCwd(stepIdx int) (map[string]string, string) {
+	step := &r.job.Steps[stepIdx]
+
+	base := cloneEnvMap(r.pendingEnv)
+	if r.dirty {
+		// When dirty, baseEnv + pendingEnv reflects the step's runtime env.
+	} else if snap, ok := r.snapshots[stepIdx]; ok {
+		base = cloneEnvMap(snap.Env)
+	}
+
+	eff := workflow.EffectiveEnv(r.wf, r.job, step, base)
+	eff["CI"] = "true"
+	eff["GITHUB_ACTIONS"] = "true"
+	eff["GITHUB_WORKSPACE"] = workflow.DefaultWorkspaceDir
+	eff["GITHUB_ENV"] = githubEnvFilePath
+	eff["GITHUB_PATH"] = githubPathFilePath
+
+	// Expand ${{ ... }} inside env values too.
+	for k, v := range eff {
+		eff[k] = workflow.SubstituteVars(v, eff, r.secrets, workflow.DefaultWorkspaceDir)
+	}
+
+	pathEntries := r.pendingPathEntries
+	if !r.dirty {
+		if snap, ok := r.snapshots[stepIdx]; ok {
+			pathEntries = snap.PathEntries
+		}
+	}
+	if len(pathEntries) > 0 {
+		parts := append([]string(nil), pathEntries...)
+		if r.basePath != "" {
+			parts = append(parts, r.basePath)
+		}
+		eff["PATH"] = strings.Join(parts, ":")
+	}
+
+	cwd := workflow.EffectiveWorkingDir(r.wf, r.job, step, workflow.DefaultWorkspaceDir)
+	return eff, cwd
+}
+
+// RunStep executes stepIdx in the active container without committing yet.
+func (r *SessionRunner) RunStep(ctx context.Context, stepIdx int) (*StepResult, error) {
+	step := &r.job.Steps[stepIdx]
+	effEnv, cwd := r.StepEnvAndCwd(stepIdx)
+
+	if step.Uses != "" {
+		if workflow.IsCheckoutAction(step.Uses) {
+			fmt.Fprintf(r.out, "  [built-in] %s -> workspace synced at %s\n", step.Uses, workflow.DefaultWorkspaceDir)
+			r.dirty = true
+			return &StepResult{
+				StepIndex:  stepIdx,
+				ExitCode:   0,
+				Env:        effEnv,
+				WorkingDir: cwd,
+				BuiltIn:    true,
+			}, nil
+		}
+		err := fmt.Errorf("step %d (%s) uses %q, which is not supported in v0.1 (only run: steps and actions/checkout are supported)",
+			step.Index, workflow.DisplayStepName(step), step.Uses)
+		r.dirty = true
+		return &StepResult{
+			StepIndex:  stepIdx,
+			ExitCode:   1,
+			Err:        err,
+			Env:        effEnv,
+			WorkingDir: cwd,
+		}, nil
+	}
+
+	rawScript := r.editor.GetStepRun(stepIdx)
+	script := workflow.SubstituteVars(rawScript, effEnv, r.secrets, workflow.DefaultWorkspaceDir)
+	shellSpec := workflow.EffectiveShell(r.wf, r.job, step)
+
+	var outWriter io.Writer = r.out
+	if r.masker != nil {
+		outWriter = r.masker
+	}
+
+	exitCode, err := r.backend.ExecStep(ctx, r.containerID, script, shellSpec, cwd, envMapToSlice(effEnv), outWriter, outWriter)
+	if r.masker != nil {
+		_ = r.masker.Flush()
+	}
+	r.dirty = true
+
+	if err != nil {
+		return &StepResult{
+			StepIndex:  stepIdx,
+			ExitCode:   exitCode,
+			Err:        err,
+			Script:     rawScript,
+			Env:        effEnv,
+			WorkingDir: cwd,
+		}, nil
+	}
+
+	// Capture any GITHUB_ENV / GITHUB_PATH updates written during this step.
+	envDelta, pathDelta, ghErr := r.backend.ReadAndResetGitHubFiles(ctx, r.containerID)
+	if ghErr == nil {
+		for k, v := range envDelta {
+			r.pendingEnv[k] = v
+		}
+		if len(pathDelta) > 0 {
+			// Prepend new entries in reverse or order? GitHub Actions prepends later lines on top; keep order clean.
+			r.pendingPathEntries = append(pathDelta, r.pendingPathEntries...)
+		}
+	}
+
+	return &StepResult{
+		StepIndex:  stepIdx,
+		ExitCode:   exitCode,
+		Script:     rawScript,
+		Env:        effEnv,
+		WorkingDir: cwd,
+	}, nil
+}
+
+// CommitStep saves the current container state as Snapshot[stepIdx+1].
+func (r *SessionRunner) CommitStep(ctx context.Context, stepIdx int) error {
+	step := &r.job.Steps[stepIdx]
+	comment := fmt.Sprintf("stepci: after step %d (%s)", step.Index, workflow.DisplayStepName(step))
+	imgID, err := r.backend.CommitSnapshot(ctx, r.containerID, comment)
+	if err != nil {
+		return err
+	}
+
+	r.snapshots[stepIdx+1] = Snapshot{
+		StepIndex:   stepIdx + 1,
+		ImageID:     imgID,
+		Env:         cloneEnvMap(r.pendingEnv),
+		PathEntries: append([]string(nil), r.pendingPathEntries...),
+	}
+	r.dirty = false
+	return nil
+}
+
+// RollbackToStep discards the dirty container and boots a fresh container from Snapshot[stepIdx].
+func (r *SessionRunner) RollbackToStep(ctx context.Context, stepIdx int) error {
+	snap, ok := r.snapshots[stepIdx]
+	if !ok {
+		return fmt.Errorf("no snapshot available before step %d", stepIdx+1)
+	}
+
+	if r.containerID != "" {
+		_ = r.backend.RemoveContainer(ctx, r.containerID)
+		r.containerID = ""
+	}
+
+	cid, err := r.backend.StartContainer(ctx, snap.ImageID, workflow.DefaultWorkspaceDir, nil)
+	if err != nil {
+		return fmt.Errorf("restore snapshot for step %d: %w", stepIdx+1, err)
+	}
+
+	r.containerID = cid
+	r.pendingEnv = cloneEnvMap(snap.Env)
+	r.pendingPathEntries = append([]string(nil), snap.PathEntries...)
+	r.dirty = false
+	return nil
+}
+
+// OpenShell launches an interactive shell inside the current container at stepIdx's env/cwd.
+func (r *SessionRunner) OpenShell(ctx context.Context, stepIdx int) error {
+	effEnv, cwd := r.StepEnvAndCwd(stepIdx)
+	return r.backend.OpenInteractiveShell(ctx, r.containerID, cwd, envMapToSlice(effEnv))
+}
+
+func envMapToSlice(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+m[k])
+	}
+	return out
+}

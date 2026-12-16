@@ -1,0 +1,35 @@
+name: Monorepo Debug Fixture
+on: [push]
+
+jobs:
+  frontend:
+    runs-on: [ubuntu-latest]
+    defaults:
+      run:
+        working-directory: web
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check lockfile
+        run: |
+          test -f package-lock.json
+          echo "Lockfile ok"
+
+  backend:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare database directory
+        run: mkdir -p ./migrations && echo "-- init" > ./migrations/001_init.sql
+
+      - name: Run migrations (intentional typo for --pause-on-fail)
+        run: |
+          ls ./db/migrations
+          echo "Applied migrations"
+
+      - name: Smoke test
+        run: echo "Backend healthy"

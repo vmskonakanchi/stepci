@@ -1,0 +1,7 @@
+.git
+stepci
+*.exe
+.env
+.secrets
+stepci_prd.md
+testdata

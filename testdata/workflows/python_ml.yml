@@ -1,0 +1,28 @@
+name: Python Data Pipeline
+on: [workflow_dispatch]
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    container: python:3.12-slim
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Verify environment in Python
+        shell: python
+        env:
+          MODEL_NAME: baseline-v1
+          WEIGHTS_KEY: ${{ secrets.WEIGHTS_KEY }}
+        run: |
+          import os
+          print("Workspace:", os.environ.get("GITHUB_WORKSPACE"))
+          print("Model:", os.environ.get("MODEL_NAME"))
+          assert os.environ.get("MODEL_NAME") == "baseline-v1"
+
+      - name: Package artifact
+        shell: sh
+        run: echo "Packaging model output"

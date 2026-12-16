@@ -1,0 +1,5 @@
+/stepci
+*.exe
+.env
+.secrets
+stepci_prd.md

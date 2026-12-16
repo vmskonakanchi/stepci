@@ -1,0 +1,42 @@
+name: Sample CI
+on: [push]
+
+env:
+  GLOBAL_FLAG: "1"
+  SHARED_VAR: from-workflow
+
+jobs:
+  build:
+    # Keep this comment intact on export
+    runs-on: ubuntu-latest
+    env:
+      SHARED_VAR: from-job
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Create config
+        run: echo "ENV=test" > .env.ci
+
+      - name: Run migrations
+        env:
+          SHARED_VAR: from-step
+          DB_PASS: ${{ secrets.DB_PASSWORD }}
+        run: |
+          ls ./db/migrations
+          echo "Running migrations..."
+
+      - name: Run tests
+        working-directory: /custom/dir
+        shell: bash
+        run: echo "done"
+
+  lint:
+    runs-on: ubuntu-22.04
+    container: golang:1.23
+    steps:
+      - name: Vet
+        run: go vet ./...
