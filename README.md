@@ -73,3 +73,7 @@ When paused (`stepci [step N: "..."] >`):
 | `diff` | Show a unified git-style diff of all in-memory step edits |
 | `export` | Write working changes back to the workflow YAML file (preserving comments & untouched jobs) |
 | `quit` (`q`) | Exit and clean up temporary containers/snapshot images |
+
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md) for the full feature plan (including `skip`/`if:` support for release stages, common `setup-*` handlers, live `image` switching, GitHub CI/release dry-run checks, and multi-provider support).
