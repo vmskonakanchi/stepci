@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"github.com/vmskonakanchi/stepci/internal/engine"
 	"github.com/vmskonakanchi/stepci/internal/repl"
 	"github.com/vmskonakanchi/stepci/internal/workflow"
+	"golang.org/x/term"
 )
 
 // RunOptions holds CLI flags for `stepci run`.
@@ -21,6 +25,8 @@ type RunOptions struct {
 	WorkflowPath string
 	JobID        string
 	PauseOnFail  bool
+	NoPause      bool
+	CI           bool
 	BreakStep    string
 	Keep         bool
 	DryRun       bool
@@ -28,6 +34,13 @@ type RunOptions struct {
 	WorkspaceDir string
 	EnvFiles     []string
 	SecretFiles  []string
+}
+
+func (o RunOptions) effectivePauseOnFail() bool {
+	if o.NoPause || o.CI {
+		return false
+	}
+	return o.PauseOnFail
 }
 
 // NewRootCmd builds the top-level `stepci` CLI command.
@@ -56,8 +69,10 @@ func newRunCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&opts.JobID, "job", "", "Job ID from the workflow to execute (required if multiple jobs exist)")
-	cmd.Flags().BoolVar(&opts.PauseOnFail, "pause-on-fail", false, "Pause and open the debugger REPL when any step fails")
+	cmd.Flags().StringVar(&opts.JobID, "job", "", "Job ID from the workflow to execute (auto-selected if 1 job; prompts if multiple)")
+	cmd.Flags().BoolVar(&opts.PauseOnFail, "pause-on-fail", true, "Pause and open the debugger REPL when any step fails")
+	cmd.Flags().BoolVar(&opts.NoPause, "no-pause", false, "Disable pause-on-fail and fail immediately on step error")
+	cmd.Flags().BoolVar(&opts.CI, "ci", false, "Non-interactive CI mode (disables pause-on-fail and interactive prompts)")
 	cmd.Flags().StringVar(&opts.BreakStep, "break", "", "Pause before a specific step (by step name, substring, or 1-based step number)")
 	cmd.Flags().BoolVar(&opts.Keep, "keep", false, "Keep temporary containers and snapshot images after exit")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Parse the workflow, resolve image/env/steps, and print the execution plan without starting Docker")
@@ -75,7 +90,8 @@ func executeRun(opts *RunOptions) error {
 		return err
 	}
 
-	jobID, job, err := wf.SelectJob(opts.JobID)
+	interactive := !opts.CI && term.IsTerminal(int(os.Stdin.Fd()))
+	jobID, job, err := resolveJob(wf, opts.JobID, interactive, os.Stdin, os.Stdout)
 	if err != nil {
 		return err
 	}
@@ -93,8 +109,10 @@ func executeRun(opts *RunOptions) error {
 	masker := workflow.NewMaskWriter(os.Stdout, workflow.CollectSecretValues(secretVars))
 	defer masker.Flush()
 
+	pauseOnFail := opts.effectivePauseOnFail()
+
 	if opts.DryRun {
-		printDryRun(masker, wf, jobID, job, image, envVars, secretVars, opts.BreakStep)
+		printDryRun(masker, wf, jobID, job, image, envVars, secretVars, opts.BreakStep, pauseOnFail)
 		return nil
 	}
 
@@ -138,7 +156,7 @@ func executeRun(opts *RunOptions) error {
 		Editor:      editor,
 		Masker:      masker,
 		Out:         os.Stdout,
-		PauseOnFail: opts.PauseOnFail,
+		PauseOnFail: pauseOnFail,
 		BreakStep:   opts.BreakStep,
 	})
 	if err != nil {
@@ -155,6 +173,49 @@ func executeRun(opts *RunOptions) error {
 	return err
 }
 
+func resolveJob(wf *workflow.Workflow, jobID string, interactive bool, in io.Reader, out io.Writer) (string, *workflow.Job, error) {
+	if jobID != "" || len(wf.Jobs) <= 1 {
+		return wf.SelectJob(jobID)
+	}
+
+	ids := wf.SortedJobIDs()
+	if !interactive {
+		return "", nil, fmt.Errorf("multiple jobs found in %s (%s); specify --job <id>", wf.FilePath, strings.Join(ids, ", "))
+	}
+
+	fmt.Fprintf(out, "Multiple jobs found in %s:\n", wf.FilePath)
+	for i, id := range ids {
+		name := wf.Jobs[id].Name
+		if name != "" && name != id {
+			fmt.Fprintf(out, "  [%d] %s (%s)\n", i+1, id, name)
+		} else {
+			fmt.Fprintf(out, "  [%d] %s\n", i+1, id)
+		}
+	}
+
+	reader := bufio.NewReader(in)
+	for {
+		fmt.Fprintf(out, "Select job [1-%d] (or job ID): ", len(ids))
+		line, err := reader.ReadString('\n')
+		if err != nil && line == "" {
+			return "", nil, fmt.Errorf("aborted job selection (multiple jobs exist: %s; pass --job <id>)", strings.Join(ids, ", "))
+		}
+		choice := strings.TrimSpace(line)
+		if choice == "" {
+			continue
+		}
+		if idx, convErr := strconv.Atoi(choice); convErr == nil {
+			if idx >= 1 && idx <= len(ids) {
+				selected := ids[idx-1]
+				return selected, wf.Jobs[selected], nil
+			}
+		} else if job, ok := wf.Jobs[choice]; ok && job != nil {
+			return choice, job, nil
+		}
+		fmt.Fprintf(out, "Invalid selection %q. Enter a number 1-%d or a valid job ID.\n", choice, len(ids))
+	}
+}
+
 func printDryRun(
 	masker *workflow.MaskWriter,
 	wf *workflow.Workflow,
@@ -164,12 +225,14 @@ func printDryRun(
 	envVars map[string]string,
 	secretVars map[string]string,
 	breakStep string,
+	pauseOnFail bool,
 ) {
 	w := masker
-	fmt.Fprintf(w, "Workflow: %s (%s)\n", wf.DisplayName(), wf.FilePath)
-	fmt.Fprintf(w, "Job:      %s\n", jobID)
-	fmt.Fprintf(w, "Image:    %s\n", image)
-	fmt.Fprintf(w, "Steps:    %d\n", len(job.Steps))
+	fmt.Fprintf(w, "Workflow:      %s (%s)\n", wf.DisplayName(), wf.FilePath)
+	fmt.Fprintf(w, "Job:           %s\n", jobID)
+	fmt.Fprintf(w, "Image:         %s\n", image)
+	fmt.Fprintf(w, "Pause on fail: %v\n", pauseOnFail)
+	fmt.Fprintf(w, "Steps:         %d\n", len(job.Steps))
 	if breakStep != "" {
 		fmt.Fprintf(w, "Break:    %s\n", breakStep)
 	}

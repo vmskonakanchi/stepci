@@ -23,8 +23,14 @@ docker run -it --rm \
 ## Quickstart
 
 ```bash
-# Run a job and pause the instant any step fails
-stepci run .github/workflows/ci.yml --job build --pause-on-fail
+# Run a single-job workflow (auto-selects the job and pauses on failure by default)
+stepci run .github/workflows/ci.yml
+
+# Run a specific job in a multi-job workflow (or omit --job for an interactive picker)
+stepci run .github/workflows/ci.yml --job build
+
+# Disable pause-on-fail (fail immediately like CI)
+stepci run .github/workflows/ci.yml --no-pause
 
 # Set an explicit breakpoint before a specific step (name, substring, or 1-based step number)
 stepci run .github/workflows/ci.yml --job build --break "Run migrations"
@@ -37,8 +43,10 @@ stepci run .github/workflows/ci.yml --job build --dry-run
 
 | Flag | Description |
 | :--- | :--- |
-| `--job` | Job ID from the workflow to execute (auto-selected if only one job exists) |
-| `--pause-on-fail` | Pause and open the debugger REPL when any step fails |
+| `--job` | Job ID to execute (auto-selected if 1 job; interactive picker if multiple) |
+| `--pause-on-fail` | Pause and open the debugger REPL when any step fails (default `true`) |
+| `--no-pause` | Disable pause-on-fail and fail immediately on step error |
+| `--ci` | Non-interactive mode (disables pause-on-fail and interactive prompts) |
 | `--break` | Pause before a specific step (name, substring, or 1-based index) |
 | `--image` | Override the Docker runner image (defaults to `container:` or `ubuntu:24.04` for `ubuntu-latest`) |
 | `--workspace` | Local repo path to copy into `/github/workspace` (defaults to `.`) |

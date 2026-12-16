@@ -65,6 +65,11 @@ func sortedJobIDs(jobs map[string]*Job) []string {
 	return ids
 }
 
+// SortedJobIDs returns the workflow's job IDs in deterministic sorted order.
+func (w *Workflow) SortedJobIDs() []string {
+	return sortedJobIDs(w.Jobs)
+}
+
 // Defaults holds workflow or job-level defaults.
 type Defaults struct {
 	Run RunDefaults `yaml:"run"`
