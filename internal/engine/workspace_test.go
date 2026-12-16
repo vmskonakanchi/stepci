@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +106,20 @@ func TestParseGitHubEnvAndPath(t *testing.T) {
 	paths := parseGitHubPath([]byte("/opt/tools/bin\n  /usr/local/custom/bin \n"))
 	if len(paths) != 2 || paths[0] != "/opt/tools/bin" || paths[1] != "/usr/local/custom/bin" {
 		t.Fatalf("unexpected paths: %+v", paths)
+	}
+}
+
+func TestBuildInteractiveShellCmdFallback(t *testing.T) {
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist", "services", "api")
+	args := buildInteractiveShellCmd(missingDir)
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Stdin = strings.NewReader("pwd\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("shell fallback failed: %v\n%s", err, string(out))
+	}
+	got := string(out)
+	if !strings.Contains(got, "does not exist; falling back to /github/workspace") {
+		t.Fatalf("expected fallback warning, got:\n%s", got)
 	}
 }

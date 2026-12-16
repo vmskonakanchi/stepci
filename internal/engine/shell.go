@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/moby/moby/client"
+	"github.com/vmskonakanchi/stepci/internal/workflow"
 	"golang.org/x/term"
 )
 
@@ -28,12 +30,9 @@ func (d *DockerEngine) OpenInteractiveShell(ctx context.Context, containerID, wo
 		AttachStdout: true,
 		AttachStderr: true,
 		ConsoleSize:  client.ConsoleSize{Height: uint(height), Width: uint(width)},
-		WorkingDir:   workDir,
+		WorkingDir:   "/",
 		Env:          env,
-		Cmd: []string{
-			"/bin/sh", "-c",
-			"if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi",
-		},
+		Cmd:          buildInteractiveShellCmd(workDir),
 	})
 	if err != nil {
 		return fmt.Errorf("create shell exec: %w", err)
@@ -80,4 +79,23 @@ func (d *DockerEngine) OpenInteractiveShell(ctx context.Context, containerID, wo
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func buildInteractiveShellCmd(workDir string) []string {
+	target := strings.TrimSpace(workDir)
+	if target == "" {
+		target = workflow.DefaultWorkspaceDir
+	}
+	script := fmt.Sprintf(
+		`if ! cd %s 2>/dev/null; then printf '[stepci] working-directory %%s does not exist; falling back to %s\r\n' %s; cd %s 2>/dev/null || cd /; fi; if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi`,
+		shellQuote(target),
+		workflow.DefaultWorkspaceDir,
+		shellQuote(target),
+		shellQuote(workflow.DefaultWorkspaceDir),
+	)
+	return []string{"/bin/sh", "-c", script}
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }

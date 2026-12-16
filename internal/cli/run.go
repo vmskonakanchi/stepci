@@ -78,8 +78,8 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Parse the workflow, resolve image/env/steps, and print the execution plan without starting Docker")
 	cmd.Flags().StringVar(&opts.Image, "image", "", "Override the Docker runner image (e.g. ubuntu:24.04 or golang:1.23)")
 	cmd.Flags().StringVar(&opts.WorkspaceDir, "workspace", ".", "Local repository directory to copy into /github/workspace")
-	cmd.Flags().StringSliceVar(&opts.EnvFiles, "env-file", nil, "Path to .env file(s) to load (defaults to .env if present)")
-	cmd.Flags().StringSliceVar(&opts.SecretFiles, "secret-file", nil, "Path to .secrets file(s) to load and mask (defaults to .secrets if present)")
+	cmd.Flags().StringSliceVar(&opts.EnvFiles, "env-file", nil, "Path to .env file(s) to load (defaults to <workspace>/.env if present)")
+	cmd.Flags().StringSliceVar(&opts.SecretFiles, "secret-file", nil, "Path to .secrets file(s) to load and mask (defaults to <workspace>/.secrets if present)")
 
 	return cmd
 }
@@ -101,7 +101,7 @@ func executeRun(opts *RunOptions) error {
 		return err
 	}
 
-	envVars, secretVars, err := workflow.LoadEnvAndSecrets(opts.EnvFiles, opts.SecretFiles)
+	envVars, secretVars, err := workflow.LoadEnvAndSecrets(opts.WorkspaceDir, opts.EnvFiles, opts.SecretFiles)
 	if err != nil {
 		return err
 	}

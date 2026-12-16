@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -12,13 +13,16 @@ import (
 )
 
 // LoadEnvAndSecrets loads `.env` and `.secrets` files cleanly.
-// If explicit paths are omitted, `.env` and `.secrets` in the working directory are loaded if present.
-func LoadEnvAndSecrets(envFiles, secretFiles []string) (map[string]string, map[string]string, error) {
-	envVars, err := loadEnvList(envFiles, ".env")
+// If explicit paths are omitted, `.env` and `.secrets` inside workspaceDir (defaulting to ".") are loaded if present.
+func LoadEnvAndSecrets(workspaceDir string, envFiles, secretFiles []string) (map[string]string, map[string]string, error) {
+	if strings.TrimSpace(workspaceDir) == "" {
+		workspaceDir = "."
+	}
+	envVars, err := loadEnvList(envFiles, filepath.Join(workspaceDir, ".env"))
 	if err != nil {
 		return nil, nil, err
 	}
-	secretVars, err := loadEnvList(secretFiles, ".secrets")
+	secretVars, err := loadEnvList(secretFiles, filepath.Join(workspaceDir, ".secrets"))
 	if err != nil {
 		return nil, nil, err
 	}

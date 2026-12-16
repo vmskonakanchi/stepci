@@ -50,8 +50,8 @@ stepci run .github/workflows/ci.yml --job build --dry-run
 | `--break` | Pause before a specific step (name, substring, or 1-based index) |
 | `--image` | Override the Docker runner image (defaults to `container:` or `ubuntu:24.04` for `ubuntu-latest`) |
 | `--workspace` | Local repo path to copy into `/github/workspace` (defaults to `.`) |
-| `--env-file` | `.env` file(s) to load (defaults to `.env` if present) |
-| `--secret-file` | `.secrets` file(s) to load and mask (`***`) in logs & `show` |
+| `--env-file` | `.env` file(s) to load (defaults to `<workspace>/.env` if present) |
+| `--secret-file` | `.secrets` file(s) to load and mask (`***`) in logs & `show` (defaults to `<workspace>/.secrets` if present) |
 | `--keep` | Preserve temporary containers and snapshot images after exit |
 | `--dry-run` | Print execution plan without running Docker |
 

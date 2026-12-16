@@ -44,7 +44,7 @@ func TestLoadEnvAndSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	envVars, secVars, err := LoadEnvAndSecrets([]string{envFile}, []string{secFile})
+	envVars, secVars, err := LoadEnvAndSecrets(".", []string{envFile}, []string{secFile})
 	if err != nil {
 		t.Fatalf("LoadEnvAndSecrets failed: %v", err)
 	}
@@ -53,5 +53,33 @@ func TestLoadEnvAndSecrets(t *testing.T) {
 	}
 	if secVars["API_TOKEN"] != "tok_abc123" {
 		t.Fatalf("unexpected secVars: %+v", secVars)
+	}
+}
+
+func TestLoadEnvAndSecretsDefaultsToWorkspace(t *testing.T) {
+	wsDir := t.TempDir()
+	otherDir := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(wsDir, ".env"), []byte("WS_VAR=from-workspace\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".secrets"), []byte("WS_SECRET=hidden_val\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Put a decoy .env in otherDir and chdir into otherDir to prove default uses wsDir, not CWD.
+	if err := os.WriteFile(filepath.Join(otherDir, ".env"), []byte("WS_VAR=from-cwd\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(otherDir)
+
+	envVars, secVars, err := LoadEnvAndSecrets(wsDir, nil, nil)
+	if err != nil {
+		t.Fatalf("LoadEnvAndSecrets(wsDir): %v", err)
+	}
+	if envVars["WS_VAR"] != "from-workspace" {
+		t.Fatalf("expected WS_VAR=from-workspace, got %q", envVars["WS_VAR"])
+	}
+	if secVars["WS_SECRET"] != "hidden_val" {
+		t.Fatalf("expected WS_SECRET=hidden_val, got %q", secVars["WS_SECRET"])
 	}
 }
