@@ -1,30 +1,24 @@
 # `stepci` — `gdb` / `pdb` for CI/CD Pipelines
 
+Stop wasting 30–60 minutes per CI bug in an **`edit YAML -> commit -> push -> wait 5 minutes -> fail at step 7 -> repeat`** loop.
+
 `stepci` runs GitHub Actions workflows locally in Docker with **per-step snapshots, pause-on-fail, interactive breakpoints, live step editing, filesystem/env rollback, and surgical YAML diff export**.
 
 ![stepci demo](docs/demo.gif)
 
-## Why `stepci`?
-
-Debugging a broken CI pipeline usually means **edit YAML -> commit -> push -> wait 5 minutes -> fail at step 7 -> repeat**. Even local batch runners execute top-to-bottom and throw away intermediate container state when a step fails.
-
-`stepci` snapshots container state **before every step**. When step 7 breaks, it pauses with the error pinned on screen so you can inspect the container (`shell`), tweak just that step (`edit`), rewind and re-run *only* step 7 (`retry`), and cleanly patch your workflow file (`diff` / `export`).
-
 ---
 
-## Install (10 Seconds)
+## Install (requires Docker; Go 1.27+ for source)
 
-Requires a running Docker daemon.
+### 1. Pre-built Binaries (Linux, macOS, Windows)
 
-### 1. One-line `go install` (Go 1.27+)
+Download the archive for your OS/architecture from [GitHub Releases](https://github.com/vmskonakanchi/stepci/releases/latest), extract `stepci`, and move it onto your `PATH`.
+
+### 2. `go install` (Go 1.27+)
 
 ```bash
 go install github.com/vmskonakanchi/stepci/cmd/stepci@latest
 ```
-
-### 2. Pre-built Binaries (Linux, macOS, Windows)
-
-Download the archive for your OS/architecture from [GitHub Releases](https://github.com/vmskonakanchi/stepci/releases/latest), extract `stepci`, and move it onto your `PATH`.
 
 ### 3. Build from Source or Run via Docker
 
@@ -39,6 +33,24 @@ docker run -it --rm \
   -v "$PWD:/workspace" \
   stepci run examples/demo.yml
 ```
+
+### 4. Install the Coding Agent Skill
+
+Teach AI coding agents (Claude Code, Codex, Cursor, Gemini, Antigravity, etc.) how to debug workflows with `stepci`:
+
+```bash
+npx skills add vmskonakanchi/stepci
+```
+
+---
+
+## What v0.1 Does Not Support Yet
+
+To keep `v0.1` fast and predictable, these are **not** supported yet (see [ROADMAP.md](ROADMAP.md) for `v0.2`):
+
+* **Conditional & multi-job orchestration:** No `if:` expression evaluation, `$GITHUB_OUTPUT`, `services:` sidecar containers, `strategy.matrix`, or `needs:` dependency chaining yet.
+* **Marketplace `uses:` actions:** Only `actions/checkout` is built in; third-party Node.js/composite actions (such as `actions/setup-go` or `actions/setup-java`) fail instead of being emulated—pass `--image` with your toolchain when debugging those workflows.
+* **Non-Linux runners:** `macos-*` and `windows-*` runners are rejected (`runs-on: self-hosted` falls back to `ubuntu:24.04`).
 
 ---
 
@@ -72,13 +84,12 @@ stepci run .github/workflows/ci.yml --dry-run
 
 ---
 
-## How It Works & Scope
+## How It Works
 
 * **Isolated Workspace Copy-In:** Streams tracked and uncommitted non-ignored files (`.gitignore`-aware) into `/github/workspace` inside the container, so `rollback` reverts failed file mutations without touching your host repo.
 * **Per-Step Snapshots:** Uses Docker `ContainerCommit` between steps to capture filesystem, `$GITHUB_ENV`, and `$GITHUB_PATH`.
 * **Surgical YAML `diff` & `export`:** Splices only the modified `run:` lines back into your `.yml` file—preserving blank lines, comments, quotes, and custom indentation.
 * **Secrets Masking:** Auto-loads `<workspace>/.env` and `<workspace>/.secrets` and masks secret values (`***`) across logs, `why`, and `show`.
-* **Intentional v0.1 Scope:** Supports `runs-on`, `container`, `env`, `defaults.run`, `working-directory`, `shell`, `continue-on-error`, `steps[].run`, `actions/checkout`, `$GITHUB_ENV`, `$GITHUB_PATH`, and basic `${{ env.* / secrets.* / github.workspace }}` substitution. (Native `if:` / `$GITHUB_OUTPUT` / `services:` / `matrix` / `skip` are slated for `v0.2.0`—see [ROADMAP.md](ROADMAP.md).)
 
 ---
 
