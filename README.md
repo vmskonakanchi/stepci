@@ -10,11 +10,17 @@ Stop wasting 30–60 minutes per CI bug in an **`edit YAML -> commit -> push -> 
 
 ## Install (requires Docker)
 ### 1. Pre-built Binary (Linux, macOS, Windows)
-**One-line install (Linux, macOS, WSL):** detects your OS and CPU, verifies the SHA256 checksum, and installs to `~/.local/bin` (no `sudo`).
+**One-line install, Linux, macOS, and WSL:** detects your OS and CPU, verifies the SHA256 checksum, and installs to `~/.local/bin` (no `sudo`).
 ```bash
 curl -fsSL https://raw.githubusercontent.com/vmskonakanchi/stepci/main/install.sh | sh
 ```
-Set `STEPCI_VERSION=v0.2.0` to pin a release or `STEPCI_INSTALL_DIR=/usr/local/bin` to change the location. Read the script first at [install.sh](install.sh) if you prefer.
+Set `STEPCI_VERSION=v0.2.0` to pin a release or `STEPCI_INSTALL_DIR=/usr/local/bin` to change the location.
+
+**One-line install, Windows (PowerShell):** verifies the checksum, installs to `%LOCALAPPDATA%\stepci\bin` (no admin rights), and adds it to your user `PATH`. Open a new terminal afterwards.
+```powershell
+irm https://raw.githubusercontent.com/vmskonakanchi/stepci/main/install.ps1 | iex
+```
+`STEPCI_VERSION`, `STEPCI_INSTALL_DIR`, and `STEPCI_NO_MODIFY_PATH=1` work here too. Read the scripts first if you prefer: [install.sh](install.sh), [install.ps1](install.ps1).
 
 **Manual download:** get the build for your platform from [GitHub Releases](https://github.com/vmskonakanchi/stepci/releases/latest). Each release also publishes a `checksums.txt` (SHA256).
 ```bash
@@ -24,7 +30,7 @@ curl -fsSL "https://github.com/vmskonakanchi/stepci/releases/latest/download/ste
 sudo mv stepci /usr/local/bin/
 stepci --version
 ```
-On Windows, download `stepci_windows_amd64.zip` from the releases page, extract `stepci.exe`, and add it to your `PATH`.
+On Windows, download `stepci_windows_amd64.zip` from the releases page, extract `stepci.exe`, and add its folder to your `PATH`.
 ### 2. `go install` (Go 1.27+)
 ```bash
 go install github.com/vmskonakanchi/stepci/cmd/stepci@latest

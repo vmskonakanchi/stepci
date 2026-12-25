@@ -34,7 +34,7 @@ detect_os() {
 		Linux) echo linux ;;
 		Darwin) echo darwin ;;
 		MINGW* | MSYS* | CYGWIN*)
-			err "native Windows is not supported by this script. Download stepci_windows_amd64.zip from https://github.com/$REPO/releases/latest, or run this script inside WSL."
+			err "this script is for Linux, macOS, and WSL. On Windows, run in PowerShell: irm https://raw.githubusercontent.com/$REPO/main/install.ps1 | iex"
 			;;
 		*) err "unsupported operating system: $(uname -s)" ;;
 	esac
