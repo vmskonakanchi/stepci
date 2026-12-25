@@ -14,19 +14,22 @@
 
 ---
 
-## v0.2 — Real-World Workflow Ergonomics
-
-* **`skip` Command, `--skip-uses`, & `if:` Evaluation:** Cleanly skip unsupported publish, upload, or helper actions (`softprops/action-gh-release`, `actions/upload-artifact`, `gradle/actions/setup-gradle`) and evaluate conditions (`if: success()`, `if: always()`, `if: startsWith(github.ref, 'refs/tags/')`) during local debugging.
-* **Common Runtime Setup Handlers:** Built-in support for `actions/setup-go`, `actions/setup-node`, `actions/setup-python`, and `actions/setup-java` so real repo workflows run without manual image overrides.
-* **Live `image <new-image>` Switching in REPL:** Switch the job's `container:` image inside the debugger, auto-replay `Steps 1..N-1`, and include the `container:` change in `diff` and `export`.
-* **GitHub CI & Release Dry-Run Integration:**
-  * Add `.github/workflows/ci.yml` and `.github/workflows/release.yml` for `stepci` itself (cross-compiled Linux, macOS, and Windows binaries).
-  * Dry-run / preflight checks connecting with GitHub (validating workflow readiness, tag/release steps, and secrets stubbing locally without actually publishing).
-* **Richer Breakpoints & `edit inline`:** Multiple `--break` targets, YAML line-number breakpoints (`--break :42`), REPL `break` command, and inline script editing without `$EDITOR`.
-* **Faster Snapshot Diffing:** BuildKit / OverlayFS optimization for large dependency directories (`node_modules/`, Rust `target/`, Gradle caches).
-
+## v0.2 — Step Outputs, Conditions, and Easy Install
+* **`$GITHUB_OUTPUT` & step outputs:** `key=value` and `key<<DELIM` multiline formats, stored per step `id` and available as `${{ steps.<id>.outputs.<key> }}` in `run`, `env`, `working-directory`, and `if:`. Outputs are cleared on `retry` / `rollback` and masked in `show`.
+* **`if:` conditions:** `success()`, `failure()`, `always()`, `cancelled()`, `!`, `==`, `!=`, `&&`, `||`, parentheses, and `env.*` / `steps.*` lookups, with GitHub's implicit `success()` rule. Skipped steps are logged and not snapshotted. `retry` re-evaluates downstream conditions.
+* **Single `--ci` flag:** replaces `--pause-on-fail` and `--no-pause`. Failed steps no longer abort the job; later steps run only if their `if:` allows it, and the run exits non-zero.
+* **Frictionless install:** pre-built Linux, macOS, and Windows binaries with SHA256 `checksums.txt` published to GitHub Releases on every `v*` tag.
 ---
-
+## v0.3 — Candidates
+Deferred from the original v0.2 plan. Not scheduled.
+* **More `if:` support:** `contains()`, `startsWith()`, `endsWith()`, and a `github` context. Run `cancelled()` / `always()` cleanup steps after Ctrl+C.
+* **`skip` command and `--skip-uses`:** skip unsupported publish, upload, or helper actions (`softprops/action-gh-release`, `actions/upload-artifact`) during local debugging.
+* **Common runtime setup handlers:** built-in support for `actions/setup-go`, `actions/setup-node`, `actions/setup-python`, and `actions/setup-java`.
+* **Live `image <new-image>` switching in the REPL:** switch the job's `container:` image, replay earlier steps, and include the change in `diff` and `export`.
+* **Richer breakpoints & `edit inline`:** multiple `--break` targets, YAML line-number breakpoints (`--break :42`), and a REPL `break` command.
+* **Faster snapshot diffing:** BuildKit / OverlayFS optimization for large dependency directories (`node_modules/`, Rust `target/`, Gradle caches).
+* **Unsupported-feature preflight:** one upfront warning listing `strategy.matrix`, `services:`, and third-party `uses:` that will be skipped or fail.
+---
 ## v1.0 — Stable Readiness Checklist
 
 * **Cross-Platform Hardening:** Verified end-to-end on Linux, macOS (Docker Desktop / OrbStack), and Windows (WSL2)—covering raw TTY `shell`, `$EDITOR`, `SIGWINCH`, and CRLF line endings.

@@ -1,4 +1,4 @@
-# `stepci` CLI & Debugger Reference (`v0.1.0`)
+# `stepci` CLI & Debugger Reference (`v0.2.0`)
 
 ## CLI Commands
 
@@ -27,7 +27,7 @@ stepci --version
 | :--- | :--- | :--- |
 | `why` | `error`, `status` | Reprint why the debugger paused (error summary + next actions) |
 | `clear` | `cls` | Clear the terminal and pin the failure/status banner at top |
-| `show` | — | Print step script, status/error output, masked `env`, and working directory |
+| `show` | — | Print step script, `if:` condition, status/error output, masked `env`, recorded `$GITHUB_OUTPUT` values, and working directory |
 | `shell` | — | Open interactive `bash`/`sh` TTY inside the paused container |
 | `edit` | — | Edit the current step's `run:` script in `$EDITOR` or inline (in memory) |
 | `retry` | — | Roll back to clean pre-step snapshot and re-run the current step |

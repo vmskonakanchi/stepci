@@ -8,24 +8,22 @@ Stop wasting 30–60 minutes per CI bug in an **`edit YAML -> commit -> push -> 
 
 ---
 
-## Install (requires Docker; Go 1.27+ for source)
-
-### 1. Pre-built Binaries (Linux, macOS, Windows)
-
-Download the archive for your OS/architecture from [GitHub Releases](https://github.com/vmskonakanchi/stepci/releases/latest), extract `stepci`, and move it onto your `PATH`.
-
+## Install (requires Docker)
+### 1. Pre-built Binary (Linux, macOS, Windows)
+Download the latest build from [GitHub Releases](https://github.com/vmskonakanchi/stepci/releases/latest). Each release also publishes a `checksums.txt` (SHA256).
+```bash
+# Linux / macOS: pick linux or darwin, and amd64 or arm64
+OS=linux ARCH=amd64
+curl -fsSL "https://github.com/vmskonakanchi/stepci/releases/latest/download/stepci_${OS}_${ARCH}.tar.gz" | tar -xz stepci
+sudo mv stepci /usr/local/bin/
+stepci --version
+```
+On Windows, download `stepci_windows_amd64.zip` from the releases page, extract `stepci.exe`, and add it to your `PATH`.
 ### 2. `go install` (Go 1.27+)
-
 ```bash
 go install github.com/vmskonakanchi/stepci/cmd/stepci@latest
 ```
-
-### 3. Build from Source or Run via Docker
-
-```bash
-go build -o stepci ./cmd/stepci
-```
-
+### 3. Docker
 ```bash
 docker build -t stepci .
 docker run -it --rm \
@@ -33,7 +31,6 @@ docker run -it --rm \
   -v "$PWD:/workspace" \
   stepci run examples/demo.yml
 ```
-
 ### 4. Install the Coding Agent Skill
 
 Teach AI coding agents (Claude Code, Codex, Cursor, Gemini, Antigravity, etc.) how to debug workflows with `stepci`:
@@ -44,16 +41,19 @@ npx skills add vmskonakanchi/stepci
 
 ---
 
-## What v0.1 Does Not Support Yet
-
-To keep `v0.1` fast and predictable, these are **not** supported yet (see [ROADMAP.md](ROADMAP.md) for `v0.2`):
-
-* **Conditional & multi-job orchestration:** No `if:` expression evaluation, `$GITHUB_OUTPUT`, `services:` sidecar containers, `strategy.matrix`, or `needs:` dependency chaining yet.
-* **Marketplace `uses:` actions:** Only `actions/checkout` is built in; third-party Node.js/composite actions (such as `actions/setup-go` or `actions/setup-java`) fail instead of being emulated—pass `--image` with your toolchain when debugging those workflows.
+## Supported Workflow Features
+* **Job and step keys:** `runs-on`, `container`, `env`, `defaults.run`, `working-directory`, `shell`, `continue-on-error`, `id`, `if`, and `run`.
+* **Actions:** `actions/checkout` is built in. Other `uses:` actions fail the step.
+* **Command files:** `$GITHUB_ENV`, `$GITHUB_PATH`, and `$GITHUB_OUTPUT` (`key=value` and `key<<DELIM` multiline).
+* **Expressions:** `${{ env.* }}`, `${{ secrets.* }}`, `${{ github.workspace }}`, and `${{ steps.<id>.outputs.<key> }}` in `run`, `env`, and `working-directory`.
+* **Conditions (`if:`):** `success()`, `failure()`, `always()`, `cancelled()`, `!`, `==`, `!=`, `&&`, `||`, parentheses, string/boolean/number/`null` literals, and `env.*`, `steps.<id>.outputs.*`, `steps.<id>.outcome`, `steps.<id>.conclusion`. A step with no status function in its `if:` runs only while the job is passing, as on GitHub. A skipped step prints `[skip] <name> — if: <expr> evaluated to false` and is not snapshotted.
+### Not supported yet
+See [ROADMAP.md](ROADMAP.md) for what is planned.
+* **Multi-job orchestration:** `needs:`, `strategy.matrix`, and `services:` sidecar containers.
+* **Other `if:` features:** functions such as `contains()` and `startsWith()`, and the `github`, `secrets`, and `matrix` contexts. A function that is not supported is rejected before any container starts. An unsupported context evaluates to `null`.
+* **Marketplace `uses:` actions:** third-party actions (such as `actions/setup-go` or `actions/setup-java`) fail instead of being emulated. Pass `--image` with your toolchain when debugging those workflows.
 * **Non-Linux runners:** `macos-*` and `windows-*` runners are rejected (`runs-on: self-hosted` falls back to `ubuntu:24.04`).
-
 ---
-
 ## Quickstart
 
 Try the included broken demo workflow ([examples/demo.yml](examples/demo.yml)) right after installing:
@@ -101,7 +101,7 @@ When paused (`stepci [step N: "..."] >`):
 | :--- | :--- |
 | `why` | Reprint why the debugger paused (error summary + next actions) |
 | `clear` | Clear the terminal and keep the failure/status banner pinned at top |
-| `show` | Print current step script, error output, status/exit code, masked `env`, and working directory |
+| `show` | Print current step script, `if:` condition, error output, status/exit code, masked `env`, recorded `$GITHUB_OUTPUT` values, and working directory |
 | `shell` | Open an interactive `bash`/`sh` TTY inside the container at the exact step state |
 | `edit` | Edit the current step's `run:` script in `$EDITOR` or inline (kept in memory until `export`) |
 | `retry` | Roll back to the clean pre-step snapshot and re-run the (edited) step |

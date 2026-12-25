@@ -64,8 +64,8 @@ stepci run .github/workflows/ci.yml --job build --break "Run migrations" --dry-r
 
 ## 4. Handling Scope & Overrides
 
-* **Supported in `v0.1.0`:** `runs-on` (`ubuntu-latest`/`24.04`/`22.04`/`20.04`, `self-hosted` -> `ubuntu:24.04`), `container`, `env`, `defaults.run`, `working-directory`, `shell`, `continue-on-error`, `steps[].run`, `actions/checkout`, `$GITHUB_ENV`, `$GITHUB_PATH`, and `${{ env.* / secrets.* / github.workspace }}`.
-* **Runtime image overrides:** When a workflow relies on `actions/setup-*` (not emulated in `v0.1.0`), pass `--image` with the required toolchain (e.g., `--image golang:1.27-alpine` or `--image eclipse-temurin:21-jdk`).
+* **Supported:** `runs-on` (`ubuntu-latest`/`24.04`/`22.04`/`20.04`, `self-hosted` -> `ubuntu:24.04`), `container`, `env`, `defaults.run`, `working-directory`, `shell`, `continue-on-error`, `steps[].id`, `steps[].if` (`success()`, `failure()`, `always()`, `cancelled()`, `!`, `==`, `!=`, `&&`, `||`, and `env.*` / `steps.<id>.outputs|outcome|conclusion` lookups), `steps[].run`, `actions/checkout`, `$GITHUB_ENV`, `$GITHUB_PATH`, `$GITHUB_OUTPUT`, and `${{ env.* / secrets.* / github.workspace / steps.<id>.outputs.* }}`. Not supported: `needs`, `strategy.matrix`, `services`, and `if:` functions such as `contains()` or `startsWith()`.
+* **Runtime image overrides:** When a workflow relies on `actions/setup-*` (not emulated), pass `--image` with the required toolchain (e.g., `--image golang:1.27-alpine` or `--image eclipse-temurin:21-jdk`).
 * **Separate repo & workflow paths:** Pass `--workspace /path/to/repo` when the workflow file lives outside the target repository. `stepci` copies tracked and uncommitted non-ignored files (`.gitignore`-aware) into `/github/workspace` and defaults `.env` / `.secrets` lookup to `<workspace>/.env` and `<workspace>/.secrets` (secrets are masked as `***` in logs, `why`, and `show`).
 
 See [references/cli-reference.md](references/cli-reference.md) for the complete flag and REPL command tables.
