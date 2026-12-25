@@ -9,27 +9,21 @@ import (
 	"github.com/vmskonakanchi/stepci/internal/workflow"
 )
 
-func TestEffectivePauseOnFailDefaultsAndOverrides(t *testing.T) {
+func TestCIFlagControlsPauseOnFail(t *testing.T) {
 	cmd := newRunCmd()
-	if err := cmd.ParseFlags([]string{"testdata/workflows/go_service.yml"}); err != nil {
+	if err := cmd.ParseFlags([]string{"--ci"}); err != nil {
 		t.Fatal(err)
 	}
-	pauseFlag, err := cmd.Flags().GetBool("pause-on-fail")
-	if err != nil || !pauseFlag {
-		t.Fatalf("expected --pause-on-fail default to be true, got %v (err=%v)", pauseFlag, err)
+	for _, removed := range []string{"pause-on-fail", "no-pause"} {
+		if cmd.Flags().Lookup(removed) != nil {
+			t.Fatalf("flag --%s should not exist", removed)
+		}
 	}
-
-	if !(RunOptions{PauseOnFail: true}).effectivePauseOnFail() {
-		t.Fatal("expected default PauseOnFail=true to be active")
+	if !(RunOptions{}).pauseOnFail() {
+		t.Fatal("expected pause-on-fail by default")
 	}
-	if (RunOptions{PauseOnFail: true, NoPause: true}).effectivePauseOnFail() {
-		t.Fatal("expected --no-pause to disable pause-on-fail")
-	}
-	if (RunOptions{PauseOnFail: true, CI: true}).effectivePauseOnFail() {
+	if (RunOptions{CI: true}).pauseOnFail() {
 		t.Fatal("expected --ci to disable pause-on-fail")
-	}
-	if (RunOptions{PauseOnFail: false}).effectivePauseOnFail() {
-		t.Fatal("expected --pause-on-fail=false to disable pause-on-fail")
 	}
 }
 

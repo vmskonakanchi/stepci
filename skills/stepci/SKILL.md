@@ -42,12 +42,12 @@ stepci run .github/workflows/ci.yml --job build --break "Run migrations" --dry-r
 ## 3. Running from an Agent vs. Interactive Debugging
 
 * **Automated / Non-interactive verification (agent shell):**
-  Pass `--ci` (or `--no-pause`) together with `--job <id>` when multiple jobs exist so `stepci` does not block waiting on an interactive prompt:
+  Pass `--ci` together with `--job <id>` when multiple jobs exist so `stepci` does not block waiting on an interactive prompt:
   ```bash
   stepci run .github/workflows/ci.yml --job build --ci
   ```
 * **Interactive human debugging (TTY):**
-  `--pause-on-fail` is enabled by default. Run:
+  Pausing on a failed step is the default (disabled by `--ci`). Run:
   ```bash
   stepci run .github/workflows/ci.yml --job build
   # Or pause before a specific step (1-based index, step id, name, or substring):

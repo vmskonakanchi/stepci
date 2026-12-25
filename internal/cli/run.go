@@ -27,8 +27,6 @@ var Version = "0.1.0"
 type RunOptions struct {
 	WorkflowPath string
 	JobID        string
-	PauseOnFail  bool
-	NoPause      bool
 	CI           bool
 	BreakStep    string
 	Keep         bool
@@ -39,11 +37,9 @@ type RunOptions struct {
 	SecretFiles  []string
 }
 
-func (o RunOptions) effectivePauseOnFail() bool {
-	if o.NoPause || o.CI {
-		return false
-	}
-	return o.PauseOnFail
+// pauseOnFail reports whether a failing step opens the debugger REPL.
+func (o RunOptions) pauseOnFail() bool {
+	return !o.CI
 }
 
 // NewRootCmd builds the top-level `stepci` CLI command.
@@ -52,7 +48,7 @@ func NewRootCmd() *cobra.Command {
 		Use:     "stepci",
 		Version: Version,
 		Short:   "Interactive local CI/CD step-debugger for GitHub Actions",
-		Long:  "Run GitHub Actions workflows locally in Docker with per-step snapshots, breakpoints, pause-on-fail, live step editing, and YAML diff export.",
+		Long:    "Run GitHub Actions workflows locally in Docker with per-step snapshots, breakpoints, pause-on-fail, live step editing, and YAML diff export.",
 	}
 
 	root.AddCommand(newRunCmd())
@@ -74,9 +70,7 @@ func newRunCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&opts.JobID, "job", "", "Job ID from the workflow to execute (auto-selected if 1 job; prompts if multiple)")
-	cmd.Flags().BoolVar(&opts.PauseOnFail, "pause-on-fail", true, "Pause and open the debugger REPL when any step fails")
-	cmd.Flags().BoolVar(&opts.NoPause, "no-pause", false, "Disable pause-on-fail and fail immediately on step error")
-	cmd.Flags().BoolVar(&opts.CI, "ci", false, "Non-interactive CI mode (disables pause-on-fail and interactive prompts)")
+	cmd.Flags().BoolVar(&opts.CI, "ci", false, "Non-interactive mode: fail immediately on a step error and never prompt")
 	cmd.Flags().StringVar(&opts.BreakStep, "break", "", "Pause before a specific step (by step name, substring, or 1-based step number)")
 	cmd.Flags().BoolVar(&opts.Keep, "keep", false, "Keep temporary containers and snapshot images after exit")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "Parse the workflow, resolve image/env/steps, and print the execution plan without starting Docker")
@@ -113,7 +107,7 @@ func executeRun(opts *RunOptions) error {
 	masker := workflow.NewMaskWriter(os.Stdout, workflow.CollectSecretValues(secretVars))
 	defer masker.Flush()
 
-	pauseOnFail := opts.effectivePauseOnFail()
+	pauseOnFail := opts.pauseOnFail()
 
 	if opts.DryRun {
 		printDryRun(masker, wf, jobID, job, image, envVars, secretVars, opts.BreakStep, pauseOnFail)

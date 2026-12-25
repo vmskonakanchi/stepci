@@ -12,9 +12,7 @@ stepci --version
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--job` | `""` | Job ID to execute (auto-selected if 1 job; interactive picker if multiple in a TTY) |
-| `--pause-on-fail` | `true` | Pause and open the debugger REPL when any step fails |
-| `--no-pause` | `false` | Disable pause-on-fail and exit immediately on step failure |
-| `--ci` | `false` | Non-interactive CI mode (disables pause-on-fail and interactive prompts) |
+| `--ci` | `false` | Non-interactive mode: fail immediately on a step error and never prompt. Without it, a failing step opens the debugger. |
 | `--break` | `""` | Pause before a specific step (by 1-based index, `id`, `name`, or substring) |
 | `--image` | `""` | Override the Docker runner image (defaults to `container:` or `ubuntu:24.04`) |
 | `--workspace` | `.` | Local repository directory copied into `/github/workspace` |

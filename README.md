@@ -75,8 +75,8 @@ stepci run .github/workflows/ci.yml --break "Run migrations"
 # Override the Docker runner image
 stepci run .github/workflows/ci.yml --image golang:1.27-alpine
 
-# Run in CI / non-interactive mode (fail immediately without pausing)
-stepci run .github/workflows/ci.yml --no-pause
+# Run in CI / non-interactive mode (fail immediately without pausing or prompting)
+stepci run .github/workflows/ci.yml --ci
 
 # Preview resolved image, env, and steps without starting Docker
 stepci run .github/workflows/ci.yml --dry-run
@@ -117,9 +117,7 @@ When paused (`stepci [step N: "..."] >`):
 | Flag | Description |
 | :--- | :--- |
 | `--job` | Job ID to execute (auto-selected if 1 job; interactive picker if multiple) |
-| `--pause-on-fail` | Pause and open the debugger REPL when any step fails (default `true`) |
-| `--no-pause` | Disable pause-on-fail and fail immediately on step error |
-| `--ci` | Non-interactive mode (disables pause-on-fail and interactive prompts) |
+| `--ci` | Non-interactive mode: fail immediately on a step error and never prompt. Without it, a failing step opens the debugger. |
 | `--break` | Pause before a specific step (name, substring, or 1-based index) |
 | `--image` | Override the Docker runner image (defaults to `container:` or `ubuntu:24.04` for `ubuntu-latest`) |
 | `--workspace` | Local repo path to copy into `/github/workspace` (defaults to `.`) |
