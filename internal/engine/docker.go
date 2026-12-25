@@ -14,12 +14,14 @@ import (
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
+	"github.com/vmskonakanchi/stepci/internal/workflow"
 )
 
 const (
-	githubEnvFilePath  = "/github/workflow/_env"
-	githubPathFilePath = "/github/workflow/_path"
-	stepScriptPath     = "/tmp/.stepci_step.sh"
+	githubEnvFilePath    = "/github/workflow/_env"
+	githubPathFilePath   = "/github/workflow/_path"
+	githubOutputFilePath = "/github/workflow/_output"
+	stepScriptPath       = "/tmp/.stepci_step.sh"
 )
 
 // DockerEngine wraps the Docker/Moby Engine API and tracks created resources for cleanup.
@@ -105,7 +107,7 @@ func (d *DockerEngine) StartContainer(ctx context.Context, image, workDir string
 
 // CopyWorkspace copies the local workspace into destDir and initializes GitHub runner files.
 func (d *DockerEngine) CopyWorkspace(ctx context.Context, containerID, srcDir, destDir string) error {
-	prepCmd := fmt.Sprintf("mkdir -p %q /github/workflow && : > %q && : > %q", destDir, githubEnvFilePath, githubPathFilePath)
+	prepCmd := fmt.Sprintf("mkdir -p %q /github/workflow && : > %q && : > %q && : > %q", destDir, githubEnvFilePath, githubPathFilePath, githubOutputFilePath)
 	exitCode, err := d.ExecCommand(ctx, containerID, []string{"/bin/sh", "-c", prepCmd}, "/", nil, io.Discard, io.Discard)
 	if err != nil || exitCode != 0 {
 		return fmt.Errorf("prepare workspace dirs (exit %d): %w", exitCode, err)
@@ -231,26 +233,30 @@ func (d *DockerEngine) ExecCommand(
 	return inspected.ExitCode, nil
 }
 
-// ReadAndResetGitHubFiles reads lines written to $GITHUB_ENV and $GITHUB_PATH and truncates them.
-func (d *DockerEngine) ReadAndResetGitHubFiles(ctx context.Context, containerID string) (map[string]string, []string, error) {
+// ReadAndResetGitHubFiles reads $GITHUB_ENV, $GITHUB_PATH, and $GITHUB_OUTPUT, then truncates them.
+func (d *DockerEngine) ReadAndResetGitHubFiles(ctx context.Context, containerID string) (GitHubFiles, error) {
 	envBytes, err := d.readContainerFile(ctx, containerID, githubEnvFilePath)
 	if err != nil {
-		return nil, nil, err
+		return GitHubFiles{}, err
 	}
 	pathBytes, err := d.readContainerFile(ctx, containerID, githubPathFilePath)
 	if err != nil {
-		return nil, nil, err
+		return GitHubFiles{}, err
 	}
-
-	envDelta := parseGitHubEnv(envBytes)
-	pathEntries := parseGitHubPath(pathBytes)
-
-	if len(envBytes) > 0 || len(pathBytes) > 0 {
-		clearCmd := fmt.Sprintf(": > %q && : > %q", githubEnvFilePath, githubPathFilePath)
+	outBytes, err := d.readContainerFile(ctx, containerID, githubOutputFilePath)
+	if err != nil {
+		return GitHubFiles{}, err
+	}
+	files := GitHubFiles{
+		Env:    parseGitHubEnv(envBytes),
+		Path:   parseGitHubPath(pathBytes),
+		Output: workflow.ParseGitHubOutput(outBytes),
+	}
+	if len(envBytes) > 0 || len(pathBytes) > 0 || len(outBytes) > 0 {
+		clearCmd := fmt.Sprintf(": > %q && : > %q && : > %q", githubEnvFilePath, githubPathFilePath, githubOutputFilePath)
 		_, _ = d.ExecCommand(ctx, containerID, []string{"/bin/sh", "-c", clearCmd}, "/", nil, io.Discard, io.Discard)
 	}
-
-	return envDelta, pathEntries, nil
+	return files, nil
 }
 
 func (d *DockerEngine) readContainerFile(ctx context.Context, containerID, containerPath string) ([]byte, error) {

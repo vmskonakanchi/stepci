@@ -275,6 +275,20 @@ func (d *Debugger) cmdShow(stepIdx int, state pauseState, lastResult *engine.Ste
 		}
 		fmt.Fprintf(d.cfg.Out, "  %s=%s\n", k, val)
 	}
+	if outputs := d.cfg.Runner.StepOutputs(stepIdx); len(outputs) > 0 {
+		fmt.Fprintln(d.cfg.Out, "Outputs:")
+		for _, k := range workflow.SortedKeys(outputs) {
+			val := outputs[k]
+			if d.cfg.Masker != nil {
+				val = d.cfg.Masker.MaskString(val)
+			}
+			lines := strings.Split(val, "\n")
+			fmt.Fprintf(d.cfg.Out, "  %s=%s\n", k, lines[0])
+			for _, extra := range lines[1:] {
+				fmt.Fprintf(d.cfg.Out, "    %s\n", extra)
+			}
+		}
+	}
 }
 
 func (d *Debugger) renderBanner(stepIdx int, state pauseState, lastResult *engine.StepResult) {

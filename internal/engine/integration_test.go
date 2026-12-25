@@ -109,3 +109,82 @@ echo "rollback-verified"
 		t.Fatalf("expected rollback-verified in output:\n%s", out.String())
 	}
 }
+
+func TestDockerRunnerGitHubOutputIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	docker, err := NewDockerEngine()
+	if err != nil {
+		t.Fatalf("NewDockerEngine: %v", err)
+	}
+	defer docker.Close()
+	if err := docker.Ping(ctx); err != nil {
+		t.Fatalf("Docker daemon not reachable: %v", err)
+	}
+	var out bytes.Buffer
+	defer docker.Cleanup(context.Background(), false, &out)
+
+	repoDir := t.TempDir()
+	wfYAML := `
+name: Outputs
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: alpine:latest
+    steps:
+      - id: gen
+        run: |
+          echo "version=1.2.3" >> "$GITHUB_OUTPUT"
+          echo "token=abc==" >> "$GITHUB_OUTPUT"
+          {
+            echo "notes<<EOF"
+            echo "line 1"
+            echo "EOF is not the end"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=9.9.9" >> "$GITHUB_OUTPUT"
+      - id: use
+        run: echo "got ${{ steps.gen.outputs.version }}"
+`
+	wfPath := filepath.Join(repoDir, "ci.yml")
+	if err := os.WriteFile(wfPath, []byte(wfYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wf, err := workflow.LoadWorkflow(wfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, job, err := wf.SelectJob("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := NewSessionRunner(docker, wf, job, workflow.NewSessionEditor(wf, "test"), "alpine:latest", repoDir, nil, nil, nil, &out)
+	if err := runner.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	res, err := runner.RunStep(ctx, 0)
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("step 1 failed: code=%d err=%v out=%s", res.ExitCode, err, out.String())
+	}
+	got := runner.StepOutputs(0)
+	want := map[string]string{"version": "9.9.9", "token": "abc==", "notes": "line 1\nEOF is not the end"}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("output %q = %q, want %q (all: %v)", k, got[k], v, got)
+		}
+	}
+	if err := runner.CommitStep(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	res, err = runner.RunStep(ctx, 1)
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("step 2 failed: code=%d err=%v out=%s", res.ExitCode, err, out.String())
+	}
+	if !strings.Contains(out.String(), "got 9.9.9") {
+		t.Fatalf("expected substituted output in step 2:\n%s", out.String())
+	}
+	// Outputs must not leak into the next step's file: step 2 wrote nothing.
+	if left := runner.StepOutputs(1); len(left) != 0 {
+		t.Fatalf("step 2 should have no outputs, got %v", left)
+	}
+}

@@ -277,6 +277,12 @@ func copyMapInto(dst, src map[string]string) {
 
 // EffectiveWorkingDir computes the container working directory for a step.
 func EffectiveWorkingDir(w *Workflow, j *Job, s *Step, workspaceDir string) string {
+	return EffectiveWorkingDirExpand(w, j, s, workspaceDir, nil)
+}
+
+// EffectiveWorkingDirExpand is EffectiveWorkingDir with an optional expand function that
+// resolves ${{ }} expressions in the configured working-directory before it is joined.
+func EffectiveWorkingDirExpand(w *Workflow, j *Job, s *Step, workspaceDir string, expand func(string) string) string {
 	if workspaceDir == "" {
 		workspaceDir = DefaultWorkspaceDir
 	}
@@ -287,6 +293,9 @@ func EffectiveWorkingDir(w *Workflow, j *Job, s *Step, workspaceDir string) stri
 		wd = j.Defaults.Run.WorkingDirectory
 	} else if w != nil && w.Defaults.Run.WorkingDirectory != "" {
 		wd = w.Defaults.Run.WorkingDirectory
+	}
+	if expand != nil {
+		wd = expand(wd)
 	}
 	if wd == "" {
 		return workspaceDir
@@ -331,8 +340,24 @@ func DisplayStepName(s *Step) string {
 	return fmt.Sprintf("step %d", s.Index)
 }
 
+// Vars is the data available to ${{ ... }} expressions.
+type Vars struct {
+	Env       map[string]string
+	Secrets   map[string]string
+	Workspace string
+	Steps     StepOutputs
+}
+
 // SubstituteVars expands basic ${{ env.KEY }}, ${{ secrets.KEY }}, and ${{ github.workspace }} expressions.
 func SubstituteVars(input string, env map[string]string, secrets map[string]string, workspace string) string {
+	return Vars{Env: env, Secrets: secrets, Workspace: workspace}.Substitute(input)
+}
+
+// Substitute expands ${{ env.KEY }}, ${{ secrets.KEY }}, ${{ github.workspace }}, and
+// ${{ steps.<id>.outputs.<key> }}. Unset env, secret, and step output values become "".
+// Any other expression is left unchanged.
+func (v Vars) Substitute(input string) string {
+	workspace := v.Workspace
 	if workspace == "" {
 		workspace = DefaultWorkspaceDir
 	}
@@ -346,17 +371,14 @@ func SubstituteVars(input string, env map[string]string, secrets map[string]stri
 		case expr == "github.workspace":
 			return workspace
 		case strings.HasPrefix(expr, "env."):
-			key := strings.TrimPrefix(expr, "env.")
-			if val, ok := env[key]; ok {
-				return val
-			}
-			return ""
+			return v.Env[strings.TrimPrefix(expr, "env.")]
 		case strings.HasPrefix(expr, "secrets."):
-			key := strings.TrimPrefix(expr, "secrets.")
-			if val, ok := secrets[key]; ok {
-				return val
+			return v.Secrets[strings.TrimPrefix(expr, "secrets.")]
+		case strings.HasPrefix(expr, "steps."):
+			if p := strings.SplitN(expr, ".", 4); len(p) == 4 && p[2] == "outputs" {
+				return v.Steps.Get(p[1], p[3])
 			}
-			return ""
+			return match
 		default:
 			return match
 		}

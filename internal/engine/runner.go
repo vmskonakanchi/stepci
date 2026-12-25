@@ -17,11 +17,19 @@ type Backend interface {
 	StartContainer(ctx context.Context, image, workDir string, env []string) (string, error)
 	CopyWorkspace(ctx context.Context, containerID, srcDir, destDir string) error
 	ExecStep(ctx context.Context, containerID, script, shellSpec, workDir string, env []string, stdout, stderr io.Writer) (int, error)
-	ReadAndResetGitHubFiles(ctx context.Context, containerID string) (map[string]string, []string, error)
+	ReadAndResetGitHubFiles(ctx context.Context, containerID string) (GitHubFiles, error)
 	CommitSnapshot(ctx context.Context, containerID, comment string) (string, error)
 	RemoveContainer(ctx context.Context, containerID string) error
 	OpenInteractiveShell(ctx context.Context, containerID, workDir string, env []string) error
 	Cleanup(ctx context.Context, keep bool, out io.Writer)
+}
+
+// GitHubFiles holds the changes a step made through the $GITHUB_ENV, $GITHUB_PATH, and
+// $GITHUB_OUTPUT command files.
+type GitHubFiles struct {
+	Env    map[string]string
+	Path   []string
+	Output map[string]string
 }
 
 // StepResult captures the outcome and metadata of a single step execution.
@@ -127,6 +135,7 @@ type SessionRunner struct {
 	containerID string
 	dirty       bool
 	snapshots   map[int]Snapshot
+	outputs     workflow.StepOutputs
 
 	pendingEnv         map[string]string
 	pendingPathEntries []string
@@ -166,6 +175,7 @@ func NewSessionRunner(
 		masker:      masker,
 		out:         out,
 		snapshots:   make(map[int]Snapshot),
+		outputs:     make(workflow.StepOutputs),
 		pendingEnv:  make(map[string]string),
 	}
 }
@@ -236,10 +246,12 @@ func (r *SessionRunner) StepEnvAndCwd(stepIdx int) (map[string]string, string) {
 	eff["GITHUB_WORKSPACE"] = workflow.DefaultWorkspaceDir
 	eff["GITHUB_ENV"] = githubEnvFilePath
 	eff["GITHUB_PATH"] = githubPathFilePath
+	eff["GITHUB_OUTPUT"] = githubOutputFilePath
 
 	// Expand ${{ ... }} inside env values too.
+	vars := workflow.Vars{Env: eff, Secrets: r.secrets, Workspace: workflow.DefaultWorkspaceDir, Steps: r.outputs}
 	for k, v := range eff {
-		eff[k] = workflow.SubstituteVars(v, eff, r.secrets, workflow.DefaultWorkspaceDir)
+		eff[k] = vars.Substitute(v)
 	}
 
 	pathEntries := r.pendingPathEntries
@@ -256,7 +268,7 @@ func (r *SessionRunner) StepEnvAndCwd(stepIdx int) (map[string]string, string) {
 		eff["PATH"] = strings.Join(parts, ":")
 	}
 
-	cwd := workflow.EffectiveWorkingDir(r.wf, r.job, step, workflow.DefaultWorkspaceDir)
+	cwd := workflow.EffectiveWorkingDirExpand(r.wf, r.job, step, workflow.DefaultWorkspaceDir, vars.Substitute)
 	return eff, cwd
 }
 
@@ -264,6 +276,8 @@ func (r *SessionRunner) StepEnvAndCwd(stepIdx int) (map[string]string, string) {
 func (r *SessionRunner) RunStep(ctx context.Context, stepIdx int) (*StepResult, error) {
 	step := &r.job.Steps[stepIdx]
 	effEnv, cwd := r.StepEnvAndCwd(stepIdx)
+	// A re-run must never see outputs left over from an earlier attempt of this step.
+	r.outputs.Clear(step.ID)
 
 	if step.Uses != "" {
 		if workflow.IsCheckoutAction(step.Uses) {
@@ -290,7 +304,7 @@ func (r *SessionRunner) RunStep(ctx context.Context, stepIdx int) (*StepResult, 
 	}
 
 	rawScript := r.editor.GetStepRun(stepIdx)
-	script := workflow.SubstituteVars(rawScript, effEnv, r.secrets, workflow.DefaultWorkspaceDir)
+	script := workflow.Vars{Env: effEnv, Secrets: r.secrets, Workspace: workflow.DefaultWorkspaceDir, Steps: r.outputs}.Substitute(rawScript)
 	shellSpec := workflow.EffectiveShell(r.wf, r.job, step)
 
 	outTail := newTailBuffer(8192)
@@ -325,17 +339,22 @@ func (r *SessionRunner) RunStep(ctx context.Context, stepIdx int) (*StepResult, 
 	}
 
 	// Capture any GITHUB_ENV / GITHUB_PATH updates written during this step.
-	envDelta, pathDelta, ghErr := r.backend.ReadAndResetGitHubFiles(ctx, r.containerID)
+	files, ghErr := r.backend.ReadAndResetGitHubFiles(ctx, r.containerID)
 	if ghErr == nil {
-		for k, v := range envDelta {
+		for k, v := range files.Env {
 			r.pendingEnv[k] = v
 		}
-		if len(pathDelta) > 0 {
+		if len(files.Path) > 0 {
 			// Prepend new entries in reverse or order? GitHub Actions prepends later lines on top; keep order clean.
-			r.pendingPathEntries = append(pathDelta, r.pendingPathEntries...)
+			r.pendingPathEntries = append(files.Path, r.pendingPathEntries...)
+		}
+		switch {
+		case step.ID != "":
+			r.outputs.Set(step.ID, files.Output)
+		case len(files.Output) > 0:
+			fmt.Fprintf(r.out, "  ⚠ Step %d wrote to $GITHUB_OUTPUT but has no `id:`; its outputs are discarded.\n", step.Index)
 		}
 	}
-
 	return &StepResult{
 		StepIndex:  stepIdx,
 		ExitCode:   exitCode,
@@ -373,6 +392,7 @@ func (r *SessionRunner) RollbackToStep(ctx context.Context, stepIdx int) error {
 	if !ok {
 		return fmt.Errorf("no snapshot available before step %d", stepIdx+1)
 	}
+	r.outputs.Clear(r.job.Steps[stepIdx].ID)
 
 	if r.containerID != "" {
 		_ = r.backend.RemoveContainer(ctx, r.containerID)
@@ -389,6 +409,11 @@ func (r *SessionRunner) RollbackToStep(ctx context.Context, stepIdx int) error {
 	r.pendingPathEntries = append([]string(nil), snap.PathEntries...)
 	r.dirty = false
 	return nil
+}
+
+// StepOutputs returns a copy of the outputs recorded for stepIdx, or nil if there are none.
+func (r *SessionRunner) StepOutputs(stepIdx int) map[string]string {
+	return r.outputs.Snapshot(r.job.Steps[stepIdx].ID)
 }
 
 // OpenShell launches an interactive shell inside the current container at stepIdx's env/cwd.

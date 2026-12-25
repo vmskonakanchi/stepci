@@ -14,12 +14,22 @@ import (
 	"github.com/vmskonakanchi/stepci/internal/workflow"
 )
 
+// execCall records one step execution seen by the mock.
+type execCall struct {
+	script  string
+	workDir string
+	env     []string
+}
+
 type mockBackend struct {
 	nextContainer int
 	nextImage     int
 	containers    map[string]map[string]string // containerID -> files
 	images        map[string]map[string]string // imageID -> files
 	rollbacks     int
+	calls         []execCall
+	scriptOutputs map[string]map[string]string // script substring -> $GITHUB_OUTPUT content
+	pendingOutput map[string]string
 	cleaned       bool
 }
 
@@ -57,7 +67,19 @@ func (m *mockBackend) CopyWorkspace(_ context.Context, containerID, _, _ string)
 	return nil
 }
 
-func (m *mockBackend) ExecStep(_ context.Context, containerID, script, _ string, _ string, _ []string, stdout, stderr io.Writer) (int, error) {
+func (m *mockBackend) ExecStep(_ context.Context, containerID, script, _ string, workDir string, env []string, stdout, stderr io.Writer) (int, error) {
+	if !strings.Contains(script, "printf '%s' \"$PATH\"") {
+		m.calls = append(m.calls, execCall{script: script, workDir: workDir, env: env})
+		for sub, out := range m.scriptOutputs {
+			if strings.Contains(script, sub) {
+				m.pendingOutput = out
+			}
+		}
+		if strings.Contains(script, "exit-1") {
+			_, _ = io.WriteString(stderr, "boom\n")
+			return 1, nil
+		}
+	}
 	if strings.Contains(script, "printf '%s' \"$PATH\"") {
 		_, _ = io.WriteString(stdout, "/usr/local/bin:/usr/bin:/bin")
 		return 0, nil
@@ -78,8 +100,10 @@ func (m *mockBackend) ExecStep(_ context.Context, containerID, script, _ string,
 	return 0, nil
 }
 
-func (m *mockBackend) ReadAndResetGitHubFiles(_ context.Context, _ string) (map[string]string, []string, error) {
-	return nil, nil, nil
+func (m *mockBackend) ReadAndResetGitHubFiles(_ context.Context, _ string) (engine.GitHubFiles, error) {
+	out := m.pendingOutput
+	m.pendingOutput = nil
+	return engine.GitHubFiles{Output: out}, nil
 }
 
 func (m *mockBackend) CommitSnapshot(_ context.Context, containerID, _ string) (string, error) {
