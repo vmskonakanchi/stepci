@@ -20,8 +20,8 @@ import (
 	"golang.org/x/term"
 )
 
-// Version is injected at build time via -ldflags; defaults to v0.1.0.
-var Version = "0.1.0"
+// Version is injected at build time via -ldflags; defaults to 0.2.0.
+var Version = "0.2.0"
 
 // RunOptions holds CLI flags for `stepci run`.
 type RunOptions struct {

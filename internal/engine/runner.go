@@ -316,7 +316,7 @@ func (r *SessionRunner) runStep(ctx context.Context, stepIdx int) (*StepResult, 
 				BuiltIn:    true,
 			}, nil
 		}
-		err := fmt.Errorf("step %d (%s) uses %q, which is not supported in v0.1 (only run: steps and actions/checkout are supported)",
+		err := fmt.Errorf("step %d (%s) uses %q, which is not supported (only run: steps and actions/checkout are supported)",
 			step.Index, workflow.DisplayStepName(step), step.Uses)
 		r.dirty = true
 		return &StepResult{
