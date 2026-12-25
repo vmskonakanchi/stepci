@@ -107,10 +107,13 @@ func (d *Debugger) Close() {
 
 // Run executes all steps in the job, pausing on breakpoints or failures.
 func (d *Debugger) Run(ctx context.Context) error {
+	if err := d.cfg.Runner.ValidateConditions(); err != nil {
+		return err
+	}
 	if err := d.cfg.Runner.Init(ctx); err != nil {
 		return err
 	}
-
+	var firstFailure error
 	steps := d.cfg.Job.Steps
 	stepIdx := 0
 
@@ -132,6 +135,15 @@ func (d *Debugger) Run(ctx context.Context) error {
 			continue
 		}
 
+		shouldRun, reason, err := d.cfg.Runner.ShouldRun(stepIdx)
+		if err != nil {
+			return err
+		}
+		if !shouldRun {
+			d.cfg.Runner.SkipStep(stepIdx, reason)
+			stepIdx++
+			continue
+		}
 		fmt.Fprintf(d.cfg.Out, "\n▶ Step %d/%d: %s\n", step.Index, len(steps), workflow.DisplayStepName(step))
 		res, err := d.cfg.Runner.RunStep(ctx, stepIdx)
 		if err != nil {
@@ -155,8 +167,17 @@ func (d *Debugger) Run(ctx context.Context) error {
 			if res.Err != nil {
 				fmt.Fprintf(d.cfg.Out, "Error: %v\n", res.Err)
 			}
-			return fmt.Errorf("step %d (%s) failed with exit code %d",
-				step.Index, workflow.DisplayStepName(step), res.ExitCode)
+			// Like GitHub Actions, keep going so failure() and always() steps still run.
+			// Every other later step is skipped by its implicit success() condition.
+			if firstFailure == nil {
+				firstFailure = fmt.Errorf("step %d (%s) failed with exit code %d",
+					step.Index, workflow.DisplayStepName(step), res.ExitCode)
+			}
+			if err := d.cfg.Runner.CommitStep(ctx, stepIdx); err != nil {
+				return err
+			}
+			stepIdx++
+			continue
 		}
 
 		if failed && step.ContinueOnError {
@@ -171,7 +192,14 @@ func (d *Debugger) Run(ctx context.Context) error {
 		stepIdx++
 	}
 
-	fmt.Fprintf(d.cfg.Out, "\n🎉 Job %q completed successfully!\n", d.cfg.Job.ID)
+	if firstFailure != nil {
+		return firstFailure
+	}
+	if d.cfg.Runner.JobFailed(len(steps)) {
+		fmt.Fprintf(d.cfg.Out, "\nJob %q finished with a failed step you chose to proceed past.\n", d.cfg.Job.ID)
+	} else {
+		fmt.Fprintf(d.cfg.Out, "\n🎉 Job %q completed successfully!\n", d.cfg.Job.ID)
+	}
 
 	if d.cfg.Editor.HasEdits() {
 		fmt.Fprintln(d.cfg.Out, "You have unexported YAML edits in memory. Use `diff` or `export` before exiting.")

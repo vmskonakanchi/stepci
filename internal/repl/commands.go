@@ -133,21 +133,31 @@ func (d *Debugger) enterREPL(
 				return stepIdx + 1, true, nil
 			}
 
+			skipped := false
 			if state == pausePreStep {
 				step := &d.cfg.Job.Steps[stepIdx]
-				fmt.Fprintf(d.cfg.Out, "▶ Step %d/%d: %s\n", step.Index, len(d.cfg.Job.Steps), workflow.DisplayStepName(step))
-				res, err := d.cfg.Runner.RunStep(ctx, stepIdx)
+				shouldRun, reason, err := d.cfg.Runner.ShouldRun(stepIdx)
 				if err != nil {
 					return stepIdx, false, err
 				}
-				lastResult = res
-				failed := res.ExitCode != 0 || res.Err != nil
-				if failed && !step.ContinueOnError {
-					state = pauseFailedStep
-					d.renderBanner(stepIdx, state, lastResult)
-					continue
+				if !shouldRun {
+					d.cfg.Runner.SkipStep(stepIdx, reason)
+					skipped = true
+				} else {
+					fmt.Fprintf(d.cfg.Out, "▶ Step %d/%d: %s\n", step.Index, len(d.cfg.Job.Steps), workflow.DisplayStepName(step))
+					res, err := d.cfg.Runner.RunStep(ctx, stepIdx)
+					if err != nil {
+						return stepIdx, false, err
+					}
+					lastResult = res
+					failed := res.ExitCode != 0 || res.Err != nil
+					if failed && !step.ContinueOnError {
+						state = pauseFailedStep
+						d.renderBanner(stepIdx, state, lastResult)
+						continue
+					}
+					fmt.Fprintf(d.cfg.Out, "✅ Step %d passed.\n", step.Index)
 				}
-				fmt.Fprintf(d.cfg.Out, "✅ Step %d passed.\n", step.Index)
 			} else if state == pauseFailedStep {
 				step := &d.cfg.Job.Steps[stepIdx]
 				ans, err := d.readCommand(fmt.Sprintf("Step %d failed (exit %d). Commit current state and proceed anyway? [y/N]: ",
@@ -161,8 +171,10 @@ func (d *Debugger) enterREPL(
 				}
 			}
 
-			if err := d.cfg.Runner.CommitStep(ctx, stepIdx); err != nil {
-				return stepIdx, false, err
+			if !skipped {
+				if err := d.cfg.Runner.CommitStep(ctx, stepIdx); err != nil {
+					return stepIdx, false, err
+				}
 			}
 			nextIdx := stepIdx + 1
 			if nextIdx >= len(d.cfg.Job.Steps) {
@@ -249,6 +261,9 @@ func (d *Debugger) cmdShow(stepIdx int, state pauseState, lastResult *engine.Ste
 		}
 	}
 	fmt.Fprintf(d.cfg.Out, "Working directory: %s\n", cwd)
+	if strings.TrimSpace(step.If) != "" {
+		fmt.Fprintf(d.cfg.Out, "If: %s\n", step.If)
+	}
 	if step.Uses != "" {
 		fmt.Fprintf(d.cfg.Out, "Uses: %s\n", step.Uses)
 	} else {

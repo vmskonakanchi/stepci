@@ -1,0 +1,37 @@
+name: outputs-and-if
+on: push
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    container: alpine:latest
+    steps:
+      - id: gen
+        name: Write outputs
+        run: |
+          echo "version=1.2.3" >> "$GITHUB_OUTPUT"
+          echo "token=abc==" >> "$GITHUB_OUTPUT"
+          {
+            echo "notes<<EOF"
+            echo "first line"
+            echo "second line"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Read outputs
+        run: |
+          echo "version=${{ steps.gen.outputs.version }}"
+          echo "token=${{ steps.gen.outputs.token }}"
+          echo "notes=${{ steps.gen.outputs.notes }}"
+      - id: build
+        name: Fail on purpose
+        run: |
+          echo "this step fails"
+          exit 3
+      - name: Only on success
+        if: success()
+        run: echo "SHOULD NOT RUN"
+      - name: Only on failure
+        if: failure()
+        run: echo "cleanup ran after failure (build outcome=${{ steps.build.outputs.missing }})"
+      - name: Always
+        if: ${{ always() }}
+        run: echo "always runs"

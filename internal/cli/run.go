@@ -107,6 +107,14 @@ func executeRun(opts *RunOptions) error {
 	masker := workflow.NewMaskWriter(os.Stdout, workflow.CollectSecretValues(secretVars))
 	defer masker.Flush()
 
+	for i := range job.Steps {
+		if strings.TrimSpace(job.Steps[i].If) == "" {
+			continue
+		}
+		if _, err := workflow.ParseCondition(job.Steps[i].If); err != nil {
+			return fmt.Errorf("step %d (%s): %w", job.Steps[i].Index, workflow.DisplayStepName(&job.Steps[i]), err)
+		}
+	}
 	pauseOnFail := opts.pauseOnFail()
 
 	if opts.DryRun {
@@ -257,6 +265,9 @@ func printDryRun(
 			breakMarker = " [BREAK]"
 		}
 		fmt.Fprintf(w, "[%d] %s (%s) cwd=%s env_keys=%d%s\n", step.Index, workflow.DisplayStepName(step), kind, cwd, len(effEnv), breakMarker)
+		if strings.TrimSpace(step.If) != "" {
+			fmt.Fprintf(w, "    if: %s\n", step.If)
+		}
 		if step.Run != "" {
 			rendered := workflow.SubstituteVars(step.Run, effEnv, secretVars, workflow.DefaultWorkspaceDir)
 			for _, line := range strings.Split(strings.TrimRight(rendered, "\n"), "\n") {

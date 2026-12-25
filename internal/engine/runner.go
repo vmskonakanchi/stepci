@@ -136,6 +136,7 @@ type SessionRunner struct {
 	dirty       bool
 	snapshots   map[int]Snapshot
 	outputs     workflow.StepOutputs
+	records     map[int]workflow.StepStatus // result of each step that has run or been skipped
 
 	pendingEnv         map[string]string
 	pendingPathEntries []string
@@ -176,6 +177,7 @@ func NewSessionRunner(
 		out:         out,
 		snapshots:   make(map[int]Snapshot),
 		outputs:     make(workflow.StepOutputs),
+		records:     make(map[int]workflow.StepStatus),
 		pendingEnv:  make(map[string]string),
 	}
 }
@@ -272,8 +274,31 @@ func (r *SessionRunner) StepEnvAndCwd(stepIdx int) (map[string]string, string) {
 	return eff, cwd
 }
 
-// RunStep executes stepIdx in the active container without committing yet.
+// RunStep executes stepIdx in the active container without committing yet, and records
+// its outcome and conclusion for later `if:` evaluation.
 func (r *SessionRunner) RunStep(ctx context.Context, stepIdx int) (*StepResult, error) {
+	// A re-run must not leave the previous attempt's result behind.
+	delete(r.records, stepIdx)
+	res, err := r.runStep(ctx, stepIdx)
+	if err == nil && res != nil {
+		r.recordResult(stepIdx, res.ExitCode != 0 || res.Err != nil)
+	}
+	return res, err
+}
+
+func (r *SessionRunner) recordResult(stepIdx int, failed bool) {
+	outcome := workflow.StatusSuccess
+	if failed {
+		outcome = workflow.StatusFailure
+	}
+	conclusion := outcome
+	if failed && r.job.Steps[stepIdx].ContinueOnError {
+		conclusion = workflow.StatusSuccess
+	}
+	r.records[stepIdx] = workflow.StepStatus{Outcome: outcome, Conclusion: conclusion}
+}
+
+func (r *SessionRunner) runStep(ctx context.Context, stepIdx int) (*StepResult, error) {
 	step := &r.job.Steps[stepIdx]
 	effEnv, cwd := r.StepEnvAndCwd(stepIdx)
 	// A re-run must never see outputs left over from an earlier attempt of this step.
@@ -393,6 +418,7 @@ func (r *SessionRunner) RollbackToStep(ctx context.Context, stepIdx int) error {
 		return fmt.Errorf("no snapshot available before step %d", stepIdx+1)
 	}
 	r.outputs.Clear(r.job.Steps[stepIdx].ID)
+	delete(r.records, stepIdx)
 
 	if r.containerID != "" {
 		_ = r.backend.RemoveContainer(ctx, r.containerID)
@@ -409,6 +435,79 @@ func (r *SessionRunner) RollbackToStep(ctx context.Context, stepIdx int) error {
 	r.pendingPathEntries = append([]string(nil), snap.PathEntries...)
 	r.dirty = false
 	return nil
+}
+
+// ValidateConditions parses every step's `if:` so a syntax error is reported before any
+// container starts.
+func (r *SessionRunner) ValidateConditions() error {
+	for i := range r.job.Steps {
+		step := &r.job.Steps[i]
+		if strings.TrimSpace(step.If) == "" {
+			continue
+		}
+		if _, err := workflow.ParseCondition(step.If); err != nil {
+			return fmt.Errorf("step %d (%s): %w", step.Index, workflow.DisplayStepName(step), err)
+		}
+	}
+	return nil
+}
+
+// JobFailed reports whether any step before stepIdx has a failure conclusion.
+func (r *SessionRunner) JobFailed(stepIdx int) bool {
+	for i, st := range r.records {
+		if i < stepIdx && st.Conclusion == workflow.StatusFailure {
+			return true
+		}
+	}
+	return false
+}
+
+// ShouldRun evaluates the step's `if:` against the job state so far. A step without `if:`
+// behaves as `if: success()`. When the step must be skipped, reason explains why.
+func (r *SessionRunner) ShouldRun(stepIdx int) (run bool, reason string, err error) {
+	step := &r.job.Steps[stepIdx]
+	src := strings.TrimSpace(step.If)
+	if src == "" {
+		src = "success()"
+	}
+	cond, err := workflow.ParseCondition(src)
+	if err != nil {
+		return false, "", fmt.Errorf("step %d (%s): %w", step.Index, workflow.DisplayStepName(step), err)
+	}
+	env, _ := r.StepEnvAndCwd(stepIdx)
+	steps := make(map[string]workflow.StepStatus)
+	for i, st := range r.records {
+		if i < stepIdx && r.job.Steps[i].ID != "" {
+			steps[r.job.Steps[i].ID] = st
+		}
+	}
+	ok := cond.Eval(&workflow.EvalContext{
+		Failed:  r.JobFailed(stepIdx),
+		Env:     env,
+		Outputs: r.outputs,
+		Steps:   steps,
+	})
+	if ok {
+		return true, "", nil
+	}
+	return false, fmt.Sprintf("if: %s evaluated to false", cond.Source), nil
+}
+
+// SkipStep records stepIdx as skipped without running or committing it. The container is
+// unchanged, so the next step's snapshot reuses this step's image.
+func (r *SessionRunner) SkipStep(stepIdx int, reason string) {
+	step := &r.job.Steps[stepIdx]
+	fmt.Fprintf(r.out, "[skip] %s — %s\n", workflow.DisplayStepName(step), reason)
+	r.outputs.Clear(step.ID)
+	r.records[stepIdx] = workflow.StepStatus{Outcome: workflow.StatusSkipped, Conclusion: workflow.StatusSkipped}
+	if snap, ok := r.snapshots[stepIdx]; ok {
+		r.snapshots[stepIdx+1] = Snapshot{
+			StepIndex:   stepIdx + 1,
+			ImageID:     snap.ImageID,
+			Env:         cloneEnvMap(r.pendingEnv),
+			PathEntries: append([]string(nil), r.pendingPathEntries...),
+		}
+	}
 }
 
 // StepOutputs returns a copy of the outputs recorded for stepIdx, or nil if there are none.
