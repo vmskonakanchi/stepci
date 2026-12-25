@@ -10,7 +10,13 @@ Stop wasting 30–60 minutes per CI bug in an **`edit YAML -> commit -> push -> 
 
 ## Install (requires Docker)
 ### 1. Pre-built Binary (Linux, macOS, Windows)
-Download the latest build from [GitHub Releases](https://github.com/vmskonakanchi/stepci/releases/latest). Each release also publishes a `checksums.txt` (SHA256).
+**One-line install (Linux, macOS, WSL):** detects your OS and CPU, verifies the SHA256 checksum, and installs to `~/.local/bin` (no `sudo`).
+```bash
+curl -fsSL https://raw.githubusercontent.com/vmskonakanchi/stepci/main/install.sh | sh
+```
+Set `STEPCI_VERSION=v0.2.0` to pin a release or `STEPCI_INSTALL_DIR=/usr/local/bin` to change the location. Read the script first at [install.sh](install.sh) if you prefer.
+
+**Manual download:** get the build for your platform from [GitHub Releases](https://github.com/vmskonakanchi/stepci/releases/latest). Each release also publishes a `checksums.txt` (SHA256).
 ```bash
 # Linux / macOS: pick linux or darwin, and amd64 or arm64
 OS=linux ARCH=amd64
