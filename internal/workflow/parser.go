@@ -97,6 +97,7 @@ type Step struct {
 	Index            int        `yaml:"-"`
 	ID               string     `yaml:"id"`
 	Name             string     `yaml:"name"`
+	If               string     `yaml:"if"`
 	Uses             string     `yaml:"uses"`
 	Run              string     `yaml:"run"`
 	Env              OrderedEnv `yaml:"env"`
